@@ -1,5 +1,7 @@
 -- Shared snapping for visible miniwindows and other displayed rectangles.
 
+local z_order = require "miniwindow_z_order"
+
 local window_snap = {}
 
 local feedback_prefix = "__aard_snap_feedback_"
@@ -114,7 +116,7 @@ function window_snap.show_feedback(selection)
          assert(WindowCreate(win, rect.left, rect.top, rect.width, rect.height, 0,
             miniwin.create_absolute_location + miniwin.create_ignore_mouse,
             rect.colour) == 0, "Cannot create snap feedback window")
-         assert(WindowSetZOrder(win, 99999) == 0, "Cannot raise snap feedback window")
+         z_order.set(win, "topmost")
          assert(WindowShow(win, true) == 0, "Cannot show snap feedback window")
          feedback_windows[rect.key] = {
             win = win, left = rect.left, top = rect.top,

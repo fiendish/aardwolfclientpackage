@@ -76,6 +76,7 @@ require "scrollbar"
 require "themed_miniwindows"
 require "gmcphelper"
 local window_snap = require "window_snap"
+local z_order = require "miniwindow_z_order"
 local HasRequiredAPIs = require "required_apis"
 local z_order_monitor = "462b665ecb569efbf261422f"
 
@@ -99,9 +100,6 @@ function OnPluginBroadcast(msg, id, name, text)
    if id == z_order_monitor and msg == 996 and text == "re-register z" then
       if inputbar_window and WindowInfo(inputBar, 1) then
          call_z_order_monitor("registerMiniwindow", inputBar, true)
-      end
-      if textResizer and WindowInfo(textResizer, 1) then
-         call_z_order_monitor("dropMe", textResizer)
       end
    elseif id == "3e7dedbe37e44942dd46d264" and
       (text == "char.status" or text == "reload") then
@@ -554,7 +552,7 @@ function InputBarEnsureWindow()
       text_selection_callback=InputBarSelectionChanged,
       column_guide=inputbar_note_mode and inputbar_marker_characters or nil
    })
-   call_z_order_monitor("registerMiniwindow", inputBar, true)
+   z_order.set(inputBar, "top")
    inputbar_rect = inputbar_window.textrect
    inputbar_rect.utf8 = false
    inputbar_window.dress_window = InputBarDressWindow
@@ -1870,7 +1868,7 @@ function add_main_resizer()
          12, miniwin.create_absolute_location,
          Theme.CLICKABLE
       )
-      call_z_order_monitor("dropMe", textResizer)
+      z_order.set(textResizer, "bottom")
    end
 
    if (prev_l ~= l) or (prev_t ~= t) or (prev_b ~= b) then

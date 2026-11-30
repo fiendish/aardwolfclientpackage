@@ -25,6 +25,7 @@ assert(HasRequiredAPIs({"RestoreAccelerator"}, "Split-screen scrollback"))
 require "mw_theme_base"
 require "text_rect"
 require "color_copy"
+local z_order = require "miniwindow_z_order"
 
 if not utils.getfontfamilies().Dina then
     AddFont(GetInfo(66).."Dina.fon")
@@ -62,6 +63,7 @@ function OnPluginEnable()
    SetOption("auto_pause", 1)
 
    WindowCreate(win, 0, 0, 0, 0, 0, miniwin.create_absolute_location + miniwin.create_keep_hotspots, 0)
+   z_order.set(win, "bottommost")
    WindowAddHotspot(win, 'bar', 0, 0, 0, 0, "", "", "BarDown", "", "", "", miniwin.cursor_ns_arrow, 0)
    WindowDragHandler(win, 'bar', "BarDrag", "BarDragRelease")
    WindowScrollwheelHandler(win, 'bar', 'ScrollMain')

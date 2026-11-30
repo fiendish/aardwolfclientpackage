@@ -20,10 +20,10 @@
 <script>
 <![CDATA[
 
-usedNumbers = {}
+local window_snap = require "window_snap"
+local z_order = require "miniwindow_z_order"
 
--- Reserve the highest window order for always-on-top miniwindows.
-local always_on_top_order = 2147483647
+usedNumbers = {}
 
 function OnPluginListChanged()
    dofile "lua/aard_requirements.lua"
@@ -34,17 +34,7 @@ function OnPluginInstall()
    BroadcastPlugin(996,"re-register z")
 end
 
-function OnPluginSaveState()
-   arrangeZ() -- just rename for less confusing calls from the outside
-end
-
--- Register a new miniwindow with the system.
---
--- To use this:
--- CallPlugin("462b665ecb569efbf261422f", "registerMiniwindow", windowID)
---
 -- Encode window names so spaces and punctuation are valid in saved-state keys.
--- The old keys remain a fallback for existing saved window positions.
 local function z_variable_name(windowID)
    return "z_" .. (windowID:gsub(".", function(c)
       return string.format("%02x", string.byte(c))
@@ -56,13 +46,36 @@ local function save_z_order(windowID, order)
    assert(status == 0, "Cannot save miniwindow stacking order: " .. status)
 end
 
+-- The old keys remain a fallback for existing saved window positions.
+local function saved_order(win)
+   local saved = tonumber(GetVariable(z_variable_name(win)))
+   return saved or tonumber(GetVariable("a"..win)), saved
+end
+
+-- A window can take over its own order after registration.
+local function uses_assigned_order(win, assigned)
+   local current = WindowInfo(win, 22)
+   return current == nil or current == assigned
+end
+
+-- Register a new miniwindow with the system.
+--
+-- To use this:
+-- CallPlugin("462b665ecb569efbf261422f", "registerMiniwindow", windowID)
+--
+-- Pass false, true after the window ID to keep it below ordinary windows.
 -- non-official plugins should never use always_on_top
-function registerMiniwindow(callerID, always_on_top)
+function registerMiniwindow(callerID, always_on_top, always_on_bottom)
    if callerID == nil then
       callerID = ""
    end
-   if always_on_top then
-      check(WindowSetZOrder(callerID, always_on_top_order))
+   if window_snap.is_feedback_window(callerID) then return end
+   local current = z_order.placement(WindowInfo(callerID, 22))
+   local requested = (always_on_top and "top") or (always_on_bottom and "bottom")
+   if requested or current == "bottom" or current == "bottommost" then
+      if requested and current ~= requested then
+         z_order.set(callerID, requested)
+      end
       for order, window_id in pairs(usedNumbers) do
          if window_id == callerID then
             usedNumbers[order] = nil
@@ -70,13 +83,13 @@ function registerMiniwindow(callerID, always_on_top)
       end
       return
    end
-   local savedZNumber = tonumber(GetVariable(z_variable_name(callerID)))
-   local requestedZNumber = savedZNumber or tonumber(GetVariable("a"..callerID))
+   local requestedZNumber, savedZNumber = saved_order(callerID)
    -- If we were previously using a particular spot and nothing else is
    -- already using it go ahead and assign that one. Otherwise find another
    -- spot for it.
-   if requestedZNumber == nil or requestedZNumber >= always_on_top_order or
-      (usedNumbers[requestedZNumber] ~= callerID and usedNumbers[requestedZNumber] ~= nil) then
+   local occupant = usedNumbers[requestedZNumber]
+   if requestedZNumber == nil or z_order.placement(requestedZNumber) or
+      (occupant and occupant ~= callerID and uses_assigned_order(occupant, requestedZNumber)) then
       requestedZNumber = (#usedNumbers)+1
    end
    if requestedZNumber ~= savedZNumber then
@@ -86,28 +99,46 @@ function registerMiniwindow(callerID, always_on_top)
    WindowSetZOrder(callerID, requestedZNumber)
 end
 
+local function apply_orders(orders)
+   usedNumbers = orders
+   for order, win in pairs(orders) do
+      WindowSetZOrder(win, order)
+      save_z_order(win, order)
+   end
+   BufferedRepaint()
+end
+
+local function forget_custom_orders()
+   for order, win in pairs(usedNumbers) do
+      if not uses_assigned_order(win, order) then usedNumbers[order] = nil end
+   end
+end
+
+OnPluginSaveState = forget_custom_orders
+
+function arrangeZ()
+   forget_custom_orders()
+   apply_orders(usedNumbers)
+end
+
 -- Bump the calling miniwindow to the front.
 -- This also collapses the stack to eliminate gaps.
 -- To use this:
 -- CallPlugin("462b665ecb569efbf261422f", "boostMe", windowID)
 function boostMe(callerID)
-   if WindowInfo(callerID, 22) == always_on_top_order then
+   if z_order.placement(WindowInfo(callerID, 22)) then
       return
    end
    local newNumbers = {}
    local i = 1
    for k,v in pairs(usedNumbers) do
-      if v ~= callerID then
+      if v ~= callerID and uses_assigned_order(v, k) then
          newNumbers[i] = v
          i = i + 1
       end
    end
    newNumbers[i] = callerID
-   usedNumbers = {}
-   for k,v in pairs(newNumbers) do
-      usedNumbers[k] = v
-   end
-   arrangeZ()
+   apply_orders(newNumbers)
 end
 
 -- Drop the calling miniwindow to the back.
@@ -115,32 +146,20 @@ end
 -- To use this:
 -- CallPlugin("462b665ecb569efbf261422f", "dropMe", windowID)
 function dropMe(callerID)
-   if WindowInfo(callerID, 22) == always_on_top_order then
+   if z_order.placement(WindowInfo(callerID, 22)) then
       return
    end
    local newNumbers = {}
    newNumbers[1] = callerID
    local i = 2
    for k,v in pairs(usedNumbers) do
-      if v ~= callerID then
+      if v ~= callerID and uses_assigned_order(v, k) then
          newNumbers[i] = v
          i = i + 1
       end
    end
 
-   usedNumbers = {}
-   for k,v in pairs(newNumbers) do
-      usedNumbers[k] = v
-   end
-   arrangeZ()
-end
-
-function arrangeZ()
-   for k,v in pairs(usedNumbers) do
-      WindowSetZOrder(v, k)
-      save_z_order(v, k)
-   end
-   BufferedRepaint()
+   apply_orders(newNumbers)
 end
 
 function OnPluginDisable()
