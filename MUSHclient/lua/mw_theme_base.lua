@@ -20,6 +20,7 @@ require "checkplugin"
 require "movewindow"
 local window_snap = require "window_snap"
 local events = require "miniwindow_events"
+local proxy = require "callback_proxy"
 
 module ("Theme", package.seeall)
 
@@ -461,6 +462,38 @@ local resize_windows = {}
 local resize_drags = {}
 local resize_callbacks = {}
 
+local function pack(...) return {n = select("#", ...), ...} end
+
+local resize_position
+
+local function resize_window_info(previous, ...)
+   if resize_position then
+      local id, info, world_info = ...
+      if type(id) == "userdata" and id:GetWorldID() == GetWorldID() then
+         id, info = info, world_info
+      end
+      if id == resize_position.win then
+         if info == 17 then return resize_position.x end
+         if info == 18 then return resize_position.y end
+      end
+   end
+   return previous(...)
+end
+
+proxy.wrap("WindowInfo", resize_window_info)
+
+local function call_at_resize_position(win, x, y, callback, ...)
+   local previous = resize_position
+   resize_position = {win = win, x = x, y = y}
+   local args = pack(...)
+   local ok, result = xpcall(function()
+      return pack(callback(unpack(args, 1, args.n)))
+   end, debug.traceback)
+   resize_position = previous
+   if not ok then error(result, 0) end
+   return unpack(result, 1, result.n)
+end
+
 local function wrap_resize_callback(path, kind)
    if not path or path == "" then return end
    local parent = _G
@@ -479,10 +512,13 @@ local function wrap_resize_callback(path, kind)
       local win = resize_windows[hotspot_id]
       if not win then return current(flags, hotspot_id, ...) end
       if kind == "down" then
-         local function pack(...) return {n = select("#", ...), ...} end
-         local results = pack(current(flags, hotspot_id, ...))
-         resize_drags[hotspot_id] = window_snap.begin_resize(win)
-         return unpack(results, 1, results.n)
+         local x = WindowInfo(win, 10) + WindowInfo(win, 14)
+         local y = WindowInfo(win, 11) + WindowInfo(win, 15)
+         return call_at_resize_position(win, x, y, function(...)
+            local results = pack(current(...))
+            resize_drags[hotspot_id] = window_snap.begin_resize(win)
+            return unpack(results, 1, results.n)
+         end, flags, hotspot_id, ...)
       end
       if kind == "up" then
          local drag = resize_drags[hotspot_id]
@@ -493,31 +529,15 @@ local function wrap_resize_callback(path, kind)
 
       local drag = resize_drags[hotspot_id]
       if not drag then return current(flags, hotspot_id, ...) end
-      local original_info = _G.WindowInfo
-      local raw_x, raw_y = original_info(win, 17), original_info(win, 18)
+      local raw_x, raw_y = WindowInfo(win, 17), WindowInfo(win, 18)
       local mwi = _G["mw_" .. win .. "_movewindow_info"]
       local x, y, selection = window_snap.resize_coordinates(drag, raw_x, raw_y, nil, nil,
          mwi and mwi.window_friends)
       window_snap.show_feedback(selection)
       if x == raw_x and y == raw_y then return current(flags, hotspot_id, ...) end
 
-      -- Existing callbacks derive and save dimensions from WindowInfo 17/18.
-      -- Supply adjusted coordinates only while that callback runs.
-      _G.WindowInfo = function(id, info)
-         if id == win then
-            if info == 17 then return x end
-            if info == 18 then return y end
-         end
-         return original_info(id, info)
-      end
-      local args = {n = select("#", ...), ...}
-      local function pack(...) return {n = select("#", ...), ...} end
-      local ok, result = xpcall(function()
-         return pack(current(flags, hotspot_id, unpack(args, 1, args.n)))
-      end, debug.traceback)
-      _G.WindowInfo = original_info
-      if not ok then error(result, 0) end
-      return unpack(result, 1, result.n)
+      -- Supply the snapped coordinates only while the callback runs.
+      return call_at_resize_position(win, x, y, current, flags, hotspot_id, ...)
    end
    resize_callbacks[path] = {wrapper = wrapper}
    parent[name] = wrapper
