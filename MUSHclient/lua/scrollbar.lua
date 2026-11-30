@@ -40,6 +40,7 @@ function ScrollBar:_delHotspot(key)
 end
 
 function ScrollBar:unInit()
+   self.keepscrolling = ""
    self.has_hotspots = false
    self:_delHotspot("up")
    self:_delHotspot("down")

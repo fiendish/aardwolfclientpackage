@@ -916,6 +916,7 @@ function TextRect:_deleteHyperlinks()
 end
 
 function TextRect:unInit()
+   self.keepscrolling = ""
    -- unload all hotspots
    if self.area_hotspot then
       TextRect.hotspot_map[self.area_hotspot] = nil
@@ -923,6 +924,12 @@ function TextRect:unInit()
       self.area_hotspot = nil
    end
    self:_deleteHyperlinks()
+end
+
+function TextRect:destroy()
+   self:unInit()
+   check(WindowFont(self.window, self.font, "", 0))
+   check(WindowFont(self.window, self.font_bold, "", 0))
 end
 
 function TextRect:get_target_bounds(separator_pattern, line_number, target_x, partition_cache_key)
