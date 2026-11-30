@@ -79,6 +79,12 @@ local default_theme = {
    DYNAMIC_BUTTON_PADDING = 20  -- deprecated
 }
 
+local theme_loaded_handlers = {}
+
+function on_theme_loaded(handler)
+   table.insert(theme_loaded_handlers, handler)
+end
+
 function load_theme(file)
    local file_loaded, data_from_file = pcall(dofile, theme_dir..file)
 
@@ -102,6 +108,7 @@ function load_theme(file)
       print("Error loading theme file: ", theme_dir..file)
       print(data_from_file) -- error message
    end
+   for _, handler in ipairs(theme_loaded_handlers) do handler() end
 end
 
 -- junk files that should not have existed in the first place
