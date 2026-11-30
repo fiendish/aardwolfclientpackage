@@ -657,24 +657,6 @@ local function __do_wrapped_func(name, ...)
    end
 end
 
--- Wrap WindowCreate to always register with the z-order manager
-local function NewWindowCreate(w, ...)
-   local ret = __do_wrapped_func("WindowCreate", w, ...)
-   CallPlugin("462b665ecb569efbf261422f", "registerMiniwindow", w)
-   return ret
-end
-
-
--- Wrap OnPluginBroadcast to enable re-registering with the z-order manager
-local function NewOnPluginBroadcast(msg, id, name, text)
-   if (id == "462b665ecb569efbf261422f" and msg==996 and text == "re-register z") then
-      for win_id, _ in pairs(ThemedWindowClass.window_map) do
-         CallPlugin("462b665ecb569efbf261422f", "registerMiniwindow", win_id)
-      end
-   end
-   __do_wrapped_func("OnPluginBroadcast", msg, id, name, text)
-end
-
 -- Wrap OnPluginClose to delete any windows that are left open.
 local function NewOnPluginClose()
    __do_wrapped_func("OnPluginClose")
@@ -711,8 +693,6 @@ local function NewOnPluginThemeChange()
 end
 
 proxy_G({
-   WindowCreate=NewWindowCreate,
-   OnPluginBroadcast=NewOnPluginBroadcast,
    OnPluginClose=NewOnPluginClose,
    OnPluginDisable=NewOnPluginDisable,
    OnPluginThemeChange=NewOnPluginThemeChange

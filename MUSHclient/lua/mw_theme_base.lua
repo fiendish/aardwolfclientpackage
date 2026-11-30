@@ -16,6 +16,7 @@ Steps for use: (also see https://github.com/fiendish/aardwolfclientpackage/wiki/
 5) Optional: If your plugin wants to preserve state between theme changes (changing theme reloads the plugin),
    you can detect whether the plugin is closing because of a theme change by looking at Theme.is_reloading.
 --]]
+require "aard_register_z_on_create"
 require "checkplugin"
 require "movewindow"
 local window_snap = require "window_snap"

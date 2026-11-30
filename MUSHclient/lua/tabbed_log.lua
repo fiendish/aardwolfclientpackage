@@ -10,7 +10,6 @@
 -- Pass a category string to share activity across tabs on click.
 -- Also tell addToTab if the same message goes to the active tab.
 
-require "aard_register_z_on_create"
 require "mw_theme_base"
 require "movewindow"
 require "text_rect"

@@ -97,11 +97,7 @@ function OnPluginListChanged()
 end
 
 function OnPluginBroadcast(msg, id, name, text)
-   if id == z_order_monitor and msg == 996 and text == "re-register z" then
-      if inputbar_window and WindowInfo(inputBar, 1) then
-         call_z_order_monitor("registerMiniwindow", inputBar, true)
-      end
-   elseif id == "3e7dedbe37e44942dd46d264" and
+   if id == "3e7dedbe37e44942dd46d264" and
       (text == "char.status" or text == "reload") then
       InputBarUpdateNoteMode()
    end
