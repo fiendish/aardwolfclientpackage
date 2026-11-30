@@ -19,7 +19,7 @@ Steps for use: (also see https://github.com/fiendish/aardwolfclientpackage/wiki/
 require "checkplugin"
 require "movewindow"
 local window_snap = require "window_snap"
-dofile(GetInfo(60) .. "aardwolf_colors.lua")
+local events = require "miniwindow_events"
 
 module ("Theme", package.seeall)
 
@@ -29,7 +29,6 @@ function b9315e040989d3f81f4328d6()
 end
 
 theme_dir = GetInfo(66).."lua\\mw_themes\\"
-theme_file = "Charcoal.lua"
 
 function get_theme()
    return theme_file
@@ -148,7 +147,10 @@ function _load_controller()
    end
 end
 
-if (GetPluginID() ~= theme_controller_ID) then
+function reload_theme()
+   dofile(GetInfo(60) .. "aardwolf_colors.lua")
+   theme_file = "Charcoal.lua"
+   if GetPluginID() == theme_controller_ID then return end
    _load_controller()
 
    local maybe_theme_file = GetPluginVariable(theme_controller_ID, "theme_file") or theme_file
@@ -159,6 +161,8 @@ if (GetPluginID() ~= theme_controller_ID) then
 
    load_theme(theme_file)
 end
+
+reload_theme()
 
 -- Replacement for WindowRectOp action 5, which allows for a 3D look while maintaining color theme.
 function Draw3DRect (win, left, top, right, bottom, depressed)
@@ -203,7 +207,78 @@ function Draw3DRect (win, left, top, right, bottom, depressed)
    end
 end
 
-function Draw3DTextBox(win, font, left, top, text, utf8, depressed, x_padding, y_padding, width, height)
+local font_metrics = {}
+
+local function forget_button_font(win, font, ...)
+   if type(win) == "userdata" then
+      if win:GetWorldID() == GetWorldID() then forget_button_font(font, ...) end
+      return
+   end
+   win = tostring(win)
+   if font == nil then
+      font_metrics[win] = nil
+   elseif font_metrics[win] then
+      font_metrics[win][tostring(font)] = nil
+   end
+end
+
+events.on("WindowFont", forget_button_font)
+events.on("WindowDelete", forget_button_font)
+
+local function measure_x_height(win, font, utf8, ascent, x_width)
+   local width, height = WindowInfo(win, 3), WindowInfo(win, 4)
+   local probe_width = math.max(1, x_width, WindowFontInfo(win, font, 7))
+   local baseline = height + ascent
+
+   -- Sample the loaded font in a temporary strip below the existing bitmap.
+   local status = WindowResize(win, math.max(width, probe_width), baseline, 0)
+   assert(status == error_code.eOK, error_desc[status] or status)
+   local ok, x_height = pcall(function()
+      local drawn = WindowText(win, font, "x", 0, height, probe_width, baseline, 0xFFFFFF, utf8)
+      assert(drawn >= 0, "Could not draw x in the theme button font")
+      for y = height, baseline - 1 do
+         for x = 0, probe_width - 1 do
+            local pixel = WindowGetPixel(win, x, y)
+            assert(pixel >= 0, "Could not read a theme button font pixel")
+            if pixel ~= 0 then return baseline - y end
+         end
+      end
+      return 0
+   end)
+   status = WindowResize(win, width, height, 0)
+   assert(status == error_code.eOK, error_desc[status] or status)
+   if not ok then error(x_height, 0) end
+   return x_height
+end
+
+local function button_text_bounds(win, font, utf8)
+   win, font = tostring(win), tostring(font)
+   local fonts = font_metrics[win]
+   if not fonts then
+      fonts = {}
+      font_metrics[win] = fonts
+   end
+   local bounds = fonts[font]
+   if not bounds then
+      bounds = {}
+      fonts[font] = bounds
+   end
+   local encoding = utf8 and 2 or 1
+   if not bounds[encoding] then
+      local ascent = assert(WindowFontInfo(win, font, 2), "Invalid theme button font")
+      local descent = WindowFontInfo(win, font, 3)
+      local x_width = WindowTextWidth(win, font, "x", utf8)
+      assert(x_width >= 0, "Could not measure x in the theme button font")
+      local midpoint = ascent - measure_x_height(win, font, utf8, ascent, x_width) / 2
+      local height = ascent + descent
+      bounds[encoding] = {midpoint, math.max(midpoint, height - midpoint), height}
+   end
+   return unpack(bounds[encoding])
+end
+
+-- For clipped labels, supply the left inset in x_padding and the right inset in right_padding.
+function Draw3DTextBox(win, font, left, top, text, utf8, depressed, x_padding, y_padding, width, height,
+      bgcolor, textcolor, right_padding, text_width)
    if nil == font then
       font = WindowFontList(win)[1]
    end
@@ -212,8 +287,8 @@ function Draw3DTextBox(win, font, left, top, text, utf8, depressed, x_padding, y
    local text = text or ""
    local right
    local bottom
-   local text_width = WindowTextWidth(win, font, text, utf8)
-   local text_height = WindowFontInfo(win, font, 1)
+   text_width = text_width or WindowTextWidth(win, font, text, utf8)
+   local text_midpoint, text_radius, text_height = button_text_bounds(win, font, utf8)
    if width then
       right = left + width
    else
@@ -222,16 +297,35 @@ function Draw3DTextBox(win, font, left, top, text, utf8, depressed, x_padding, y
    if height then
       bottom = top + height
    else
-      bottom = (top + text_height + (2*y_padding)) + 2
+      bottom = top + 2 * (text_radius + y_padding) + 3
+   end
+   if right_padding and right - left < 2 then
+      -- Only the outline fits inside a one- or two-pixel button.
+      WindowRectOp(win, miniwin.rect_fill, left, top, right + 1, bottom + 1, THREE_D_HIGHLIGHT)
+      return right, bottom
    end
    Draw3DRect(win, left, top, right, bottom, depressed)
+   if bgcolor and left + 2 < right - 1 then
+      WindowRectOp(win, miniwin.rect_fill, left + 2, top + 2, right - 1, bottom - 1, bgcolor)
+   end
    local offset = 0
    if depressed then
       offset = 2
    end
    local text_left = math.max(left + 2, (left + right - text_width)/2)
-   local text_top = math.max(top, (top + bottom + 2 - text_height)/2)
-   WindowText(win, font, text, text_left + offset, text_top + offset, right-1, bottom-1, THREE_D_SURFACE_DETAIL, utf8)
+   -- Center inside the bevel, from top + 2 to bottom - 1.
+   local text_bottom = bottom - 1
+   local text_top = math.max(top, (top + 2 + text_bottom) / 2 - text_midpoint)
+   local y_offset = math.min(offset, math.max(0, text_bottom - text_top - text_height))
+   local text_right = right - 1
+   if right_padding and text_width + 2 * x_padding > right - left + 1 then
+      text_left = math.max(text_left, left + x_padding)
+      text_right = math.min(text_right, right + 1 - right_padding)
+   end
+   if not right_padding or (text_left + offset < text_right and text_right > 0 and text_bottom > 0) then
+      WindowText(win, font, text, text_left + offset, text_top + y_offset, text_right, text_bottom,
+         textcolor or THREE_D_SURFACE_DETAIL, utf8)
+   end
    return right, bottom
 end
 
@@ -246,28 +340,22 @@ function DrawTextBox(win, font, left, top, text, utf8, outlined, bgcolor, textco
       font = WindowFontList(win)[1]
    end
    local x_padding = x_padding or 0
-   local y_padding = y_padding or 0
    local text = text or ""
    local right
-   local bottom
    local text_width = WindowTextWidth(win, font, text, utf8)
-   local text_height = WindowFontInfo(win, font, 1)
    if width then
       right = left + width
    else
       right = left + text_width + (2*x_padding)
    end
-   if height then
-      bottom = top + height
-   else
-      bottom = top + text_height + (2*y_padding)
-   end
+   local text_midpoint, text_radius = button_text_bounds(win, font, utf8)
+   local bottom = top + (height or 2 * (text_radius + (y_padding or 0)))
    WindowRectOp(win, 2, left, top+1, right+1, bottom+2, bgcolor)
    if outlined then
       WindowRectOp(win, 1, left-1, top, right+2, bottom+3, textcolor)
    end
    local text_left = math.max(left + x_padding , (left + right - text_width)/2)
-   local text_top = math.max(top, (top + bottom + 2 - text_height)/2)
+   local text_top = math.max(top, (top + bottom + 2) / 2 - text_midpoint)
    WindowText(win, font, text, text_left, text_top, right, bottom+2, textcolor, utf8)
    return right, bottom
 end
@@ -283,8 +371,8 @@ function AddButton(win, button_id, font, left, top, text, utf8, x_padding, y_pad
    if type(win) == "table" then
       win = win.id
    end
-   x_padding = x_padding or VERTICAL_BUTTON_PADDING or DYNAMIC_BUTTON_PADDING
-   y_padding = y_padding or HORIZONTAL_BUTTON_PADDING or DYNAMIC_BUTTON_PADDING
+   x_padding = x_padding or HORIZONTAL_BUTTON_PADDING or DYNAMIC_BUTTON_PADDING
+   y_padding = y_padding or VERTICAL_BUTTON_PADDING or DYNAMIC_BUTTON_PADDING
    Theme.button_metrics[button_id] = {win, button_id, left, top, width, height, style, text, font, utf8, x_padding, y_padding}
    Theme.button_callbacks[button_id] = {mousedown_callback=mousedown_callback, mouseup_callback=mouseup_callback}
    if (style == Theme.STYLE_3D) then

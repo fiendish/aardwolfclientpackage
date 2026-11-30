@@ -204,7 +204,10 @@ function ThemedWindowClass:dress_window(new_title)
 
    if self.is_temporary then
       local close_tip = self.close_button_tooltip or "Remove Window"
-      local right, bottom = self:add_3d_text_button(self.id.."_close", -1, -1, "!", false, close_tip, ThemedWindowClass.LeftButtonOnlyCallback, ThemedWindowClass.DeleteCallback, self.title_font, Theme.TITLE_PADDING, Theme.TITLE_PADDING)
+      local close_height = Theme.TextHeight(self.id, self.title_font) + 2 * Theme.TITLE_PADDING + 2
+      local right, bottom = self:add_3d_text_button(self.id.."_close", -1, -1, "!", false, close_tip,
+         ThemedWindowClass.LeftButtonOnlyCallback, ThemedWindowClass.DeleteCallback,
+         self.title_font, Theme.TITLE_PADDING, Theme.TITLE_PADDING, nil, close_height)
       right = right+1
       WindowLine(self.id, right, -1, right, bottom, Theme.THREE_D_HIGHLIGHT, miniwin.pen_solid, 1)
    else
@@ -687,8 +690,7 @@ end
 local function NewOnPluginThemeChange()
    local func = ThemedWindowClass.proxyStore["OnPluginThemeChange"] or rawget(_G, "OnPluginThemeChange")
    if func then
-      _G["package"]["loaded"]["mw_theme_base"] = nil
-      require "mw_theme_base"
+      Theme.reload_theme()
       if TextRect then
          for _, tr in pairs(TextRect.hotspot_map) do
             tr:set_bgcolor(Theme.PRIMARY_BODY)
