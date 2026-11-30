@@ -29,16 +29,18 @@ function OnPluginListChanged()
    dofile "lua/aard_requirements.lua"
 end
 
+function OnPluginEnable()
+   BroadcastPlugin(996,"re-register z")
+end
+
 function OnPluginInstall()
    usedNumbers = {}
-   BroadcastPlugin(996,"re-register z")
+   OnPluginEnable()
 end
 
 -- Encode window names so spaces and punctuation are valid in saved-state keys.
 local function z_variable_name(windowID)
-   return "z_" .. (windowID:gsub(".", function(c)
-      return string.format("%02x", string.byte(c))
-   end))
+   return "z_" .. windowID:gsub(".", function(c) return string.format("%02x", c:byte()) end)
 end
 
 local function save_z_order(windowID, order)
@@ -97,6 +99,17 @@ function registerMiniwindow(callerID, always_on_top, always_on_bottom)
    end
    usedNumbers[requestedZNumber] = callerID
    WindowSetZOrder(callerID, requestedZNumber)
+end
+
+-- Pick up the calling plugin's open windows and preserve custom stacking orders.
+function registerPluginWindows()
+   local plugin_id = GetPluginInfo(GetPluginID(), 23)
+   for _, win in ipairs(WindowList() or {}) do
+      if WindowInfo(win, 23) == plugin_id then
+         local current = WindowInfo(win, 22)
+         if current == 0 or current == saved_order(win) then registerMiniwindow(win) end
+      end
+   end
 end
 
 local function apply_orders(orders)

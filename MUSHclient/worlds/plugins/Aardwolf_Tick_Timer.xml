@@ -281,12 +281,6 @@ function OnPluginDisable()
    OnPluginClose()
 end
 
-function OnPluginBroadcast(msg, id, name, text)
-   if (id == "462b665ecb569efbf261422f" and msg==996 and text == "re-register z") then
-      CallPlugin("462b665ecb569efbf261422f", "registerMiniwindow", win)
-   end
-end
-
 ]]>
 </script>
 </muclient>
