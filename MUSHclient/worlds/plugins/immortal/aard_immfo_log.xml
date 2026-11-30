@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+<!DOCTYPE muclient>
+<muclient>
+<plugin
+   name="Aardwolf_Immfo_Log"
+   author="Fiendish"
+   id="2cb2c8750b3e429da4a29b4a"
+   language="Lua"
+   purpose="Capture tagged Immfo lines in a tabbed window"
+   date_written="2026-11-23"
+   requires="5.07"
+   version="1.0"
+   save_state="y"
+   sequence="-9000"
+>
+<description trim="y">
+Use "immfo show" or "immfo hide" to show or hide the window.
+Use "immfo scroll" to go to the end of the current tab.
+</description>
+</plugin>
+
+<triggers>
+   <trigger
+      name="immform"
+      match="^{immform} \((.+?)\) :"
+      regexp="y"
+      enabled="y"
+      omit_from_output="y"
+      keep_evaluating="y"
+      script="capture_immform"
+   />
+   <trigger
+      name="imm_channel_toggle"
+      match="^Turning (ON|OFF) imm channel (.+)\.$"
+      regexp="y"
+      enabled="y"
+      keep_evaluating="y"
+      script="update_immfo_channel"
+   />
+</triggers>
+
+<aliases>
+   <alias
+      match="immfo show"
+      enabled="y"
+      ignore_case="y"
+      script="immfo_show"
+   />
+   <alias
+      match="immfo hide"
+      enabled="y"
+      ignore_case="y"
+      script="immfo_hide"
+   />
+   <alias
+      match="immfo scroll"
+      enabled="y"
+      ignore_case="y"
+      script="chat_scroll_to_end"
+   />
+   <alias
+      match="resetaard"
+      enabled="y"
+      ignore_case="y"
+      script="reset_aard"
+   />
+</aliases>
+
+<script>
+<![CDATA[
+local TabbedLog = require "tabbed_log"
+
+local enabled_channels = {}
+for channel in (GetVariable("immfo_enabled_channels") or ""):gmatch("[^\r\n]+") do
+   enabled_channels[channel] = true
+end
+
+function OnPluginSaveState()
+   local channels = {}
+   for channel in pairs(enabled_channels) do
+      channels[#channels + 1] = channel
+   end
+   table.sort(channels)
+   check(SetVariable("immfo_enabled_channels", table.concat(channels, "\n")))
+end
+
+local log = TabbedLog.new(
+   nil, "Immfo Log", "ImmfoLog.txt",
+   nil,       -- Restore the tab count.
+   "ALL",     -- First tab.
+   true,      -- Keep history.
+   0, 140, 656 + Theme.RESIZER_SIZE + 2, 133, -- Default window bounds.
+   nil, -- Use the world's output encoding for tab names.
+   "3D Button",
+   3, 3,         -- Horizontal and vertical gaps.
+   3, 3, 3, 3,   -- Left, right, top, and bottom margins.
+   false, true,  -- Columnar and Align Justified.
+   'Use "immfo show" to show the window.\nUse "immfo hide" to hide the window.'
+)
+
+immfo_show = log.show
+immfo_hide = log.hide
+chat_scroll_to_end = log.chat_scroll_to_end
+reset_aard = log.reset_aard
+
+local function category_tab(key)
+   for i, tab in ipairs(log.tabs) do
+      if tab.name and tab.name:upper() == key then return i end
+   end
+end
+
+local function channel_category(channel)
+   return Trim(channel:match("^[^-]*"))
+end
+
+function update_immfo_channel(name, line, wildcards)
+   local channel = Trim(wildcards[2]):upper()
+   if wildcards[1] == "ON" then
+      enabled_channels[channel] = true
+      return
+   end
+   if not enabled_channels[channel] then return end
+   enabled_channels[channel] = nil
+
+   local key = channel_category(channel)
+   local tab = category_tab(key)
+   if not tab or tab == 1 then return end
+   for other in pairs(enabled_channels) do
+      if channel_category(other) == key then return end
+   end
+
+   log.removeLogTab(tab)
+   check(SaveState())
+end
+
+function capture_immform(name, line, wildcards, styles)
+   -- With an empty buffer tail, DeleteLines(1) removes the preceding output row.
+   local tail = GetLinesInBufferCount()
+   if GetLineInfo(tail, 2) == 0 and GetLineInfo(tail - 1, 2) == 0 then
+      DeleteLines(1)
+   end
+
+   local channel = Trim(wildcards[1])
+   enabled_channels[channel:upper()] = true
+   local category = channel_category(channel)
+   local key = category:upper()
+   local tab = category_tab(key)
+   if not tab and category ~= "" then
+      tab = log.addLogTab(category)
+   end
+
+   local content = TruncateStyles(styles, #"{immform}" + 1, #line)
+   local message = {content}
+   local positions = tab and tab ~= 1 and {1, tab} or {1}
+   log.addToTabs(message, positions, nil, key)
+   if log.should_log_to_file then log.logToFile(message) end
+end
+]]>
+</script>
+</muclient>
