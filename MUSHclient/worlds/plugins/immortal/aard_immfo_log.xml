@@ -6,7 +6,7 @@
    author="Fiendish"
    id="2cb2c8750b3e429da4a29b4a"
    language="Lua"
-   purpose="Capture tagged Immfo lines in a tabbed window"
+   purpose="Capture tagged immform lines in a tabbed window"
    date_written="2026-11-23"
    requires="5.07"
    version="1.0"
@@ -53,12 +53,6 @@ Use "immfo scroll" to go to the end of the current tab.
       script="immfo_hide"
    />
    <alias
-      match="immfo scroll"
-      enabled="y"
-      ignore_case="y"
-      script="chat_scroll_to_end"
-   />
-   <alias
       match="resetaard"
       enabled="y"
       ignore_case="y"
@@ -103,7 +97,6 @@ local log = TabbedLog.new(
 
 immfo_show = log.show
 immfo_hide = log.hide
-chat_scroll_to_end = log.chat_scroll_to_end
 reset_aard = log.reset_aard
 
 local function category_tab(key)
