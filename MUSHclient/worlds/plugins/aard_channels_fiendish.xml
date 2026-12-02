@@ -244,6 +244,11 @@ function addTab()
    return tab
 end
 
+-- Keep the Communication Log calls available to other plugins.
+findTab = log.findTab
+nameTab = log.nameTab
+setTabByName = log.setTabByName
+
 function getNamedTab(name)
    local existing = log.findTab(name)
    if existing then
