@@ -391,8 +391,8 @@ local function paint_row(bar, row, top, bottom, is_bottom_row, hover_x)
 end
 
 -- Public interface.
-function ButtonBar.new(win, font, on_press, on_context_menu, on_redraw,
-   style, left, top, width, horizontal_gap, fill_width, column_width, vertical_gap, columnar)
+function ButtonBar.new(win, font, on_press, on_context_menu, on_redraw, style, left, top, width,
+   horizontal_gap, vertical_gap, fill_width, columnar, column_width)
    local bar = setmetatable({
       win = win,
       font = assert(font, "A button bar needs a font ID"),
@@ -407,10 +407,10 @@ function ButtonBar.new(win, font, on_press, on_context_menu, on_redraw,
    if style ~= nil then bar:set_style(style) end
    if width ~= nil then bar:set_bounds(left or 0, top or 0, width) end
    if horizontal_gap ~= nil then bar:set_horizontal_gap(horizontal_gap) end
-   if fill_width then bar:set_fill_width(fill_width) end
-   if column_width ~= nil then bar:set_column_width(column_width) end
    if vertical_gap ~= nil then bar:set_vertical_gap(vertical_gap) end
+   if fill_width then bar:set_fill_width(fill_width) end
    if columnar then bar:set_columnar(columnar) end
+   if column_width ~= nil then bar:set_column_width(column_width) end
    if on_context_menu then
       -- MUSHclient tests hotspots in ID order. Test the buttons before the bar.
       bar.menu_hotspot = {bar = bar, hotspot = "z_ButtonBar_" .. GetUniqueID()}
