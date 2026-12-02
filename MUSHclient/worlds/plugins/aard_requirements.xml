@@ -47,6 +47,7 @@
 <script>
 <![CDATA[
 require "checkplugin"
+require "gmcphelper"
 require "string_split"
 
 
@@ -73,6 +74,10 @@ optional_visual_plugins = {
    ["74524d1272786aaf04e9487d"] = "aard_splitscreen_scrollback",
    ["0cbb10309587f0ee15ba78ce"] = "aard_inventory_serials",
    ["a1965272c8ca966b76f36fa3"] = "aard_ingame_help_window"
+}
+
+optional_visual_immortal_plugins = {
+   ["2cb2c8750b3e429da4a29b4a"] = "immortal/aard_immfo_log"
 }
 
 optional_vimode_plugins = {
@@ -148,32 +153,42 @@ function do_plugin_check_now_redirect(text)
    plugin_check_alias()
 end
 
+local function show_plugin_messages(heading, messages)
+   if #messages == 0 then return end
+   ColourNote("paleturquoise", "", heading)
+   for _,m in ipairs(messages) do
+      ColourNote(unpack(m))
+      if not aard_req_novisuals_mode then
+         local plugin_name = m[6]:sub(1,-5)
+         local plugin_id = m[12]
+         local verb = "[ Click here to "..(IsPluginInstalled(plugin_id) and "enable " or "load ")
+         Hyperlink("!!"..GetPluginID()..":do_plugin_check_now_redirect("..plugin_id..","..plugin_name..")", verb..plugin_name.." ]", verb..plugin_name, "khaki", 0, false)
+         Simulate("\r")
+      end
+   end
+end
+
 function plugin_check_alias(name, line, wildcards, styles)
    local messages = {}
+   local immortal_messages = {}
 
    require "aard_requirements"
    if aard_req_novisuals_mode then
       extend(messages, check_plugins(optional_vimode_plugins))
    else
       extend(messages, check_plugins(optional_visual_plugins))
+      local level = tonumber(gmcp("char.status.level")) or tonumber(gmcp("char.base.level"))
+      if level and level >= 202 then
+         immortal_messages = check_plugins(optional_visual_immortal_plugins)
+      end
    end
 
    extend(messages, check_plugins(other_optional_plugins))
 
    print()
-   if #messages > 0 then
-      ColourNote("paleturquoise", "", "The following optional plugins aren't currently active...")
-      for _,m in ipairs(messages) do
-         ColourNote(unpack(m))
-         if not aard_req_novisuals_mode then
-            plugin_name = m[6]:sub(1,-5)
-            plugin_id = m[12]
-            verb = "[ Click here to "..(IsPluginInstalled(plugin_id) and "enable " or "load ")
-            Hyperlink("!!"..GetPluginID()..":do_plugin_check_now_redirect("..plugin_id..","..plugin_name..")", verb..plugin_name.." ]", verb..plugin_name, "khaki", 0, false)
-            Simulate("\r")
-         end
-      end
-   else
+   show_plugin_messages("The following optional plugins aren't currently active...", messages)
+   show_plugin_messages("Optional visual immortal plugins", immortal_messages)
+   if #messages == 0 and #immortal_messages == 0 then
       ColourNote("paleturquoise", "", "No new plugins found.")
    end
    print()

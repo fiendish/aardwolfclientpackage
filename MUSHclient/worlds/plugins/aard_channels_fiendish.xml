@@ -173,7 +173,8 @@ local log = TabbedLog.new(
    nil, "Communication Log", "ChatLog.txt", #tabs_channel_captures,
    nil, false,
    0, 0, 656 + Theme.RESIZER_SIZE + 2, 133, -- Default window bounds.
-   false -- The tab naming dialog uses the Windows code page.
+   false, -- The tab naming dialog uses the Windows code page.
+   "Tab"
 )
 
 function reduce_diverse_channels()
@@ -243,6 +244,11 @@ function addTab()
 
    return tab
 end
+
+-- keep these calls available to other plugins
+findTab = log.findTab
+nameTab = log.nameTab
+setTabByName = log.setTabByName
 
 function getNamedTab(name)
    local existing = log.findTab(name)
@@ -424,7 +430,7 @@ function OnPluginBroadcast(msg, id, name, text)
    end
 end
 
-chat_scroll_to_end = log.chat_scroll_to_end
+chat_scroll_to_end = log.tab_scroll_to_end
 reset_aard = log.reset_aard
 
 function chat_show(name, line, wildcards)

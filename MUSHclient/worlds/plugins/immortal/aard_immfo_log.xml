@@ -6,7 +6,7 @@
    author="Fiendish"
    id="2cb2c8750b3e429da4a29b4a"
    language="Lua"
-   purpose="Capture tagged Immfo lines in a tabbed window"
+   purpose="Capture tagged immform lines in a tabbed window"
    date_written="2026-11-23"
    requires="5.07"
    version="1.0"
@@ -53,12 +53,6 @@ Use "immfo scroll" to go to the end of the current tab.
       script="immfo_hide"
    />
    <alias
-      match="immfo scroll"
-      enabled="y"
-      ignore_case="y"
-      script="chat_scroll_to_end"
-   />
-   <alias
       match="resetaard"
       enabled="y"
       ignore_case="y"
@@ -69,6 +63,7 @@ Use "immfo scroll" to go to the end of the current tab.
 <script>
 <![CDATA[
 local TabbedLog = require "tabbed_log"
+Theme.HORIZONTAL_BUTTON_PADDING = 10
 
 local enabled_channels = {}
 for channel in (GetVariable("immfo_enabled_channels") or ""):gmatch("[^\r\n]+") do
@@ -95,12 +90,13 @@ local log = TabbedLog.new(
    3, 3,         -- Horizontal and vertical gaps.
    3, 3, 3, 3,   -- Left, right, top, and bottom margins.
    false, true,  -- Columnar and Align Justified.
-   'Use "immfo show" to show the window.\nUse "immfo hide" to hide the window.'
+   {
+      "Type 'immfo hide' or 'immfo show' to hide or show this window."
+   }
 )
 
 immfo_show = log.show
 immfo_hide = log.hide
-chat_scroll_to_end = log.chat_scroll_to_end
 reset_aard = log.reset_aard
 
 local function category_tab(key)

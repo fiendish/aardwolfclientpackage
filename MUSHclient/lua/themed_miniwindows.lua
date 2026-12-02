@@ -64,9 +64,14 @@ function ThemedWindowClass.ResizeMouseDownCallback(flags, hotspot_id)
       return  -- ignore non-left mouse button
    end
    local window = ThemedWindowClass.hotspot_map[hotspot_id]
-   window.resize_startx = WindowInfo(window.id, 17)
-   window.resize_starty = WindowInfo(window.id, 18)
+   -- Use the mouse-down position. The drag coordinates update on mouse move.
+   window.resize_startx = WindowInfo(window.id, 10) + WindowInfo(window.id, 14)
+   window.resize_starty = WindowInfo(window.id, 11) + WindowInfo(window.id, 15)
    window.resize_snap = window_snap.begin_resize(window.id)
+   if window.resize_snap then
+      window.resize_snap.mouse_x = window.resize_startx
+      window.resize_snap.mouse_y = window.resize_starty
+   end
 end
 
 local lastRefresh = 0
