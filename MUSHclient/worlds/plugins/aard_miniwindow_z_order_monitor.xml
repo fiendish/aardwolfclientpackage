@@ -60,6 +60,45 @@ local function uses_assigned_order(win, assigned)
    return current == nil or current == assigned
 end
 
+local function ordered_windows(exclude)
+   local orders = {}
+   for order, win in pairs(usedNumbers) do
+      if win ~= exclude and uses_assigned_order(win, order) then
+         orders[#orders + 1] = order
+      end
+   end
+   table.sort(orders)
+   for i, order in ipairs(orders) do
+      orders[i] = usedNumbers[order]
+   end
+   return orders
+end
+
+local function apply_orders(windows)
+   for order, win in ipairs(windows) do
+      if usedNumbers[order] ~= win then save_z_order(win, order) end
+   end
+   for order, win in ipairs(windows) do
+      local current = WindowInfo(win, 22)
+      if current ~= nil and current ~= order then
+         local status = WindowSetZOrder(win, order)
+         assert(status == 0, "Cannot set miniwindow order for " .. win .. ": " .. status)
+      end
+   end
+   usedNumbers = windows
+   BufferedRepaint()
+end
+
+function arrangeZ()
+   apply_orders(ordered_windows())
+end
+
+function OnPluginSaveState()
+   for order, win in pairs(usedNumbers) do
+      if not uses_assigned_order(win, order) then usedNumbers[order] = nil end
+   end
+end
+
 -- Register a new miniwindow with the system.
 --
 -- To use this:
@@ -74,14 +113,12 @@ function registerMiniwindow(callerID, always_on_top, always_on_bottom)
    if window_snap.is_feedback_window(callerID) then return end
    local current = z_order.placement(WindowInfo(callerID, 22))
    local requested = (always_on_top and "top") or (always_on_bottom and "bottom")
-   if requested or current == "bottom" or current == "bottommost" then
+   if requested or current then
       if requested and current ~= requested then
          z_order.set(callerID, requested)
       end
-      for order, window_id in pairs(usedNumbers) do
-         if window_id == callerID then
-            usedNumbers[order] = nil
-         end
+      for order, win in pairs(usedNumbers) do
+         if win == callerID then usedNumbers[order] = nil end
       end
       return
    end
@@ -92,7 +129,11 @@ function registerMiniwindow(callerID, always_on_top, always_on_bottom)
    local occupant = usedNumbers[requestedZNumber]
    if requestedZNumber == nil or z_order.placement(requestedZNumber) or
       (occupant and occupant ~= callerID and uses_assigned_order(occupant, requestedZNumber)) then
-      requestedZNumber = (#usedNumbers)+1
+      -- Saved orders can leave gaps while windows are being restored.
+      requestedZNumber = 1
+      for order in pairs(usedNumbers) do
+         if order >= requestedZNumber then requestedZNumber = order + 1 end
+      end
    end
    if requestedZNumber ~= savedZNumber then
       save_z_order(callerID, requestedZNumber)
@@ -112,28 +153,6 @@ function registerPluginWindows()
    end
 end
 
-local function apply_orders(orders)
-   usedNumbers = orders
-   for order, win in pairs(orders) do
-      WindowSetZOrder(win, order)
-      save_z_order(win, order)
-   end
-   BufferedRepaint()
-end
-
-local function forget_custom_orders()
-   for order, win in pairs(usedNumbers) do
-      if not uses_assigned_order(win, order) then usedNumbers[order] = nil end
-   end
-end
-
-OnPluginSaveState = forget_custom_orders
-
-function arrangeZ()
-   forget_custom_orders()
-   apply_orders(usedNumbers)
-end
-
 -- Bump the calling miniwindow to the front.
 -- This also collapses the stack to eliminate gaps.
 -- To use this:
@@ -142,16 +161,9 @@ function boostMe(callerID)
    if z_order.placement(WindowInfo(callerID, 22)) then
       return
    end
-   local newNumbers = {}
-   local i = 1
-   for k,v in pairs(usedNumbers) do
-      if v ~= callerID and uses_assigned_order(v, k) then
-         newNumbers[i] = v
-         i = i + 1
-      end
-   end
-   newNumbers[i] = callerID
-   apply_orders(newNumbers)
+   local windows = ordered_windows(callerID)
+   windows[#windows + 1] = callerID
+   apply_orders(windows)
 end
 
 -- Drop the calling miniwindow to the back.
@@ -162,17 +174,9 @@ function dropMe(callerID)
    if z_order.placement(WindowInfo(callerID, 22)) then
       return
    end
-   local newNumbers = {}
-   newNumbers[1] = callerID
-   local i = 2
-   for k,v in pairs(usedNumbers) do
-      if v ~= callerID and uses_assigned_order(v, k) then
-         newNumbers[i] = v
-         i = i + 1
-      end
-   end
-
-   apply_orders(newNumbers)
+   local windows = ordered_windows(callerID)
+   table.insert(windows, 1, callerID)
+   apply_orders(windows)
 end
 
 function OnPluginDisable()
