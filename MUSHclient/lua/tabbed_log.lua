@@ -510,7 +510,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
    end
 
-   function state.chat_scroll_to_end()
+   function state.tab_scroll_to_end()
       local rect = tabs[state.current_tab].rect
       rect:setScroll(rect.num_wrapped_lines - rect.rect_lines + 1, true)
       rect:draw()

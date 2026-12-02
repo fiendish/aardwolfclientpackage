@@ -429,7 +429,7 @@ function OnPluginBroadcast(msg, id, name, text)
    end
 end
 
-chat_scroll_to_end = log.chat_scroll_to_end
+chat_scroll_to_end = log.tab_scroll_to_end
 reset_aard = log.reset_aard
 
 function chat_show(name, line, wildcards)
