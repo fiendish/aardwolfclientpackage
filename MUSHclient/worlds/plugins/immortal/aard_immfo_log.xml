@@ -95,7 +95,10 @@ local log = TabbedLog.new(
    "3D Button",
    3, 3,         -- Horizontal and vertical gaps.
    3, 3, 3, 3,   -- Left, right, top, and bottom margins.
-   false, true   -- Columnar and Align Justified.
+   false, true,  -- Columnar and Align Justified.
+   {
+      "Type 'immfo hide' or 'immfo show' to hide or show this window."
+   }
 )
 
 immfo_show = log.show
