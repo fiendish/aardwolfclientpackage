@@ -69,6 +69,7 @@ Use "immfo scroll" to go to the end of the current tab.
 <script>
 <![CDATA[
 local TabbedLog = require "tabbed_log"
+Theme.HORIZONTAL_BUTTON_PADDING = 10
 
 local enabled_channels = {}
 for channel in (GetVariable("immfo_enabled_channels") or ""):gmatch("[^\r\n]+") do
