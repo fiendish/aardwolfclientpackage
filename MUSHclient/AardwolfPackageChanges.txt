@@ -1,5 +1,12 @@
 Aardwolf Client Package Major Changes List
 
+r2387 snapshot
+- new feature: There's a new button bar module for adding...a...uh...bar of buttons to a miniwindow. The button visual style can be 2D, 3D, or tabs.
+- misc change: The core of the communication log has been refactored into a tabbed log module using the new button bar.
+- new feature: I added a special immortal-only log capturing plugin.
+- bug fix: Added missing xterm color overrides for x52 an x53.
+- bug fix: The input bar and edge-snap highlight overlays should stay on top. The main output resizer widget should stay on bottom.
+
 r2382 snapshot
 - new feature: The GMCP mapper continents continue to be made fancier. Vidblain has a new overlay that brings Xeno's original vision to life. Check the map configuration dropdown in the top left corner for new settings.
 - misc change: Improved image loading and alpha blending performance in MUSHclient.
