@@ -727,7 +727,8 @@ function Popup(win,   -- window name to use
    info,              -- table of lines to show (plain text or styles)
    left, top,         -- preferred location
    stay_left_of,      -- guidance for keeping the popup visible
-   stay_right_of)     -- guidance for keeping the popup visible
+   stay_right_of,     -- guidance for keeping the popup visible
+   stay_above, stay_below) -- optional vertical limits if neither side fits
 
    local BORDER_WIDTH = 2
 
@@ -782,6 +783,14 @@ function Popup(win,   -- window name to use
       end
       if (left + infowidth) > GetInfo(281) then
          left = stay_left_of - infowidth
+      end
+   end
+   if stay_above and stay_below and (left < 0 or left + infowidth > GetInfo(281)) then
+      left = math.max(0, math.min(stay_left_of, GetInfo(281) - infowidth))
+      if stay_below + infoheight <= GetInfo(280) then
+         top = stay_below
+      else
+         top = math.max(0, stay_above - infoheight)
       end
    end
    WindowCreate(win,

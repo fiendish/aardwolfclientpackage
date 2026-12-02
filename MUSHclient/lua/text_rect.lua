@@ -1514,8 +1514,9 @@ function TextRect:rightClickMenu(hotspot_id)
       end
    end
 
-   if self.hyperlinks[hotspot_id] and (#(self:findURLs(self.hyperlinks[hotspot_id])) > 0) then
-      table.insert(menu_text, "Browse URL: " .. self.hyperlinks[hotspot_id])
+   local link = hotspot_id and self.hyperlinks[hotspot_id]
+   if link and #self:findURLs(link) > 0 then
+      table.insert(menu_text, "Browse URL: " .. link)
       table.insert(menu_text, "Copy URL to Clipboard")
       table.insert(menu_text, "-")
       table.insert(menu_functions, TextRect.browseUrl)
@@ -1536,7 +1537,8 @@ function TextRect:rightClickMenu(hotspot_id)
    end
 
    if self.external_menu_generator then
-      local external_string, external_functions = self.external_menu_generator((self.copy_start_line ~= nil) and (self.copy_end_line ~= nil) and self:selected_text(false) or nil)
+      local selected = self.copy_start_line ~= nil and self.copy_end_line ~= nil and self:selected_text(false) or nil
+      local external_string, external_functions = self.external_menu_generator(selected)
       extend_options(external_string, external_functions)
    end
 

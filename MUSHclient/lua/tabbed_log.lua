@@ -4,10 +4,12 @@
 -- Create the first log before OnPluginInstall so it receives the install callback.
 -- MUSHclient calls the shared lifecycle handlers for all logs, then the plugin's custom callback.
 -- Enable save_state in the plugin to write settings to disk.
--- Pass button_style to use the layout arguments and skip saved button bar settings.
+-- Pass the plugin's button style directly. The plugin can save a user-selected style.
+-- An explicit style uses the layout arguments and skips saved layout settings.
 -- Pass nil for tab_utf8 to follow the world's output encoding.
+-- Pass help_lines to show a help popup when the pointer is over the title bar's question mark.
 -- Use addToTabs to append a message to a list of tab positions and redraw the log.
--- Pass a category string to share activity across tabs on click.
+-- Pass a category string to addToTabs to share unread activity among the tabs receiving the message.
 -- Also tell addToTab if the same message goes to the active tab.
 
 require "mw_theme_base"
@@ -18,22 +20,36 @@ require "serialize"
 local ButtonBar = require "button_bar"
 local callback_proxy = require "callback_proxy"
 
--- Keep the stored values for existing style selections.
-local tab_style_names = {
-   classic = "Tab",
-   rectangular = "Rect",
-   ["3d"] = "3D Button",
-}
-local tab_style_values = {}
-for value, name in pairs(tab_style_names) do
-   tab_style_values[name] = value
-end
-
 local TabbedLog = {}
-local uncategorized = ""
+local unshared_activity = ""
 local windows = {}
 TabbedLogWindows = {}
 local installed = false
+
+local function unread_group(positions)
+   if #positions < 2 then return unshared_activity end
+   table.sort(positions)
+   local count = 1
+   for i = 2, #positions do
+      if positions[i] ~= positions[count] then
+         count = count + 1
+         positions[count] = positions[i]
+      end
+   end
+   if count == 1 then return unshared_activity end
+   return "," .. table.concat(positions, ",", 1, count) .. ","
+end
+
+local function restore_legacy_unread(activity, categories)
+   -- Older saves record unread categories but do not record which tabs received them.
+   if categories then
+      for _, unread in pairs(categories) do
+         if unread then return {[unshared_activity] = true} end
+      end
+   elseif activity then
+      return {[unshared_activity] = true}
+   end
+end
 
 local function register_plugin_callbacks()
    Theme.on_theme_loaded(function()
@@ -70,11 +86,12 @@ end
 
 function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_history,
    default_x, default_y, default_width, default_height, tab_utf8, button_style, horizontal_gap, vertical_gap,
-   left_margin, right_margin, top_margin, bottom_margin, columnar, fill_width)
+   left_margin, right_margin, top_margin, bottom_margin, columnar, fill_width, help_lines)
    assert(name == nil or (type(name) == "string" and #name > 0), "The log name must be a nonempty string")
    -- Encode the name for miniwindow IDs, Lua callback paths, and saved keys.
    local key = name and name:gsub(".", function(byte) return string.format("%02x", byte:byte()) end)
    local window_id = GetPluginID() .. (key and "_log_" .. key or "")
+   local help_win = help_lines and window_id .. "_help"
    local prefix = key and "tabbed_log_" .. key .. "_" or ""
    local callback_key = "window_" .. window_id
    assert(not TabbedLogWindows[callback_key], "A tabbed log already uses this name")
@@ -121,6 +138,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
    local restoring_history = false
    local tab_layout_pending = true
    local button_bar
+   local label_utf8
    local frame_width, frame_height, body_height
    local pending_resize_x, pending_resize_y
    state.default_width = assert(default_width, "A tabbed log needs a default width")
@@ -159,28 +177,53 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       tab.activity = activity
    end
 
-   local function clear_tab_activity(tab, shown_categories)
-      -- Each key is a category shown in the tab. Its value is true when unread.
-      local categories = tab.activity_by_category
-      local unread = false
-      for category, active in pairs(categories) do
-         if not shown_categories or (category ~= uncategorized and shown_categories[category] ~= nil) then
-            categories[category] = false
-         elseif active then
-            unread = true
-         end
-      end
-      set_tab_activity(tab, unread)
+   local function tab_labels_use_utf8()
+      if state.tab_utf8 ~= nil then return state.tab_utf8 end
+      return GetOption("utf_8") == 1
    end
 
-   local function append_message(tab, multiline_styles, links, category, active, shown_in_active_tab)
+   local function clear_tab_activity(tab, recipient)
+      if recipient then
+         for group in pairs(tab.unread) do
+            if group:find(recipient, 1, true) then tab.unread[group] = nil end
+         end
+         if next(tab.unread) then return end
+      end
+      tab.unread = nil
+      set_tab_activity(tab, false)
+      return true
+   end
+
+   local function forget_unread_recipient(position, removed)
+      -- Saved groups also use tab positions. Remove an erased tab and shift positions after a deletion.
+      for _, tab in ipairs(tabs) do
+         if tab.unread then
+            local groups = {}
+            for group in pairs(tab.unread) do
+               if group ~= unshared_activity then
+                  local recipients = {}
+                  for number in group:gmatch("%d+") do
+                     local recipient = tonumber(number)
+                     if recipient ~= position then
+                        recipients[#recipients + 1] = removed and recipient > position and recipient - 1 or recipient
+                     end
+                  end
+                  group = unread_group(recipients)
+               end
+               groups[group] = true
+            end
+            tab.unread = groups
+         end
+      end
+   end
+
+   local function append_message(tab, multiline_styles, links, group, active, shown_in_active_tab)
       tab.rect:addText(multiline_styles, links)
-      local categories = tab.activity_by_category
-      category = category or uncategorized
-      if categories[category] == nil then categories[category] = false end
       if tab ~= active and (not shown_in_active_tab or highlight_mode == 0) then
-         categories[category] = true
-         if not tab.activity then
+         if tab.unread then
+            tab.unread[group] = true
+         else
+            tab.unread = {[group] = true}
             set_tab_activity(tab, true)
             return true
          end
@@ -198,10 +241,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
          state.width, state.height = WindowInfo(state.win, 3), WindowInfo(state.win, 4)
          -- Restore the drawn bounds if the button bar already accepted the resize.
          if state.draw_right and has_tab_bar() then
-            local bar_width = state.draw_right - state.draw_left + 1
-            if button_bar.width ~= bar_width then
-               button_bar:set_bounds(state.draw_left, state.draw_top, bar_width)
-            end
+            button_bar:set_bounds(state.draw_left, state.draw_top, state.draw_right)
          end
          check(status)
       end
@@ -247,8 +287,12 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       local height = math.max(min_height, math.min(max_height, state.start_height + y - state.starty))
       -- Block a narrower layout if it needs more height than the drag allows.
       local available_height = math.min(max_height, math.max(state.height, height)) - frame_height - body_height
-      if available_height < 0
-         or (show_bar and not button_bar:set_bounds(state.draw_left, state.draw_top, width - frame_width, available_height)) then return end
+      if available_height < 0 then return end
+      if show_bar then
+         local right = state.draw_left + width - frame_width - 1
+         local max_bottom = state.draw_top + available_height - 1
+         if not button_bar:set_bounds(state.draw_left, state.draw_top, right, max_bottom) then return end
+      end
       local bar_height = show_bar and button_bar:height() or 0
       height = math.max(height, frame_height + body_height + bar_height)
       resize_window(width, height, 0x00ff00)
@@ -256,13 +300,8 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       draw_tabs_and_log()
    end
 
-   local function create_button_bar(on_press, on_context_menu)
-      local style = button_style
-      if button_style == nil then
-         local saved_style = get_setting("tab_style")
-         style = saved_style and assert(tab_style_names[saved_style], "Unknown saved tab style: " .. saved_style)
-      end
-      local bar = ButtonBar.new(state.win, "channels_font", on_press, on_context_menu, nil, style)
+   local function create_button_bar(on_left_click, on_right_click)
+      local bar = ButtonBar.new(state.win, "channels_font", "toggle", true, button_style, on_left_click, on_right_click)
       if button_style ~= nil then
          bar:set_horizontal_gap(horizontal_gap)
          bar:set_vertical_gap(vertical_gap)
@@ -316,8 +355,8 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       local tab = tabs[position]
       if tab and tab.rect then
          tab.rect:clear(false)
-         tab.activity_by_category = {}
-         set_tab_activity(tab, false)
+         clear_tab_activity(tab)
+         forget_unread_recipient(position, false)
          draw_tabs_and_log()
       else
          ColourNote("white", "red", title..": Tab not found.")
@@ -340,12 +379,10 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
 
       rect:setExternalMenuFunction(state.extend_rightclick_menu)
 
-      local activity = tab.activity
-      local categories = tab.activity_by_category
       if state.temp_tabs_data and state.temp_tabs_data[i] then
          local saved = state.temp_tabs_data[i]
          rect:deserializeContents(saved.contents, true)
-         activity, categories = saved.activity, saved.activity_by_category
+         tab.unread = saved.unread or restore_legacy_unread(saved.activity, saved.activity_by_category)
          state.temp_tabs_data[i] = nil
       elseif persist_history and (not name or restoring_history) then
          local saved = get_setting("tab_history_" .. i)
@@ -353,20 +390,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
             rect:deserializeContents(utils.decompress(utils.base64decode(saved)), true)
          end
       end
-      if categories then
-         activity = false
-         for _, unread in pairs(categories) do
-            if unread then
-               activity = true
-               break
-            end
-         end
-      else
-         -- Older saves only record whether the tab had activity.
-         categories = activity and {[uncategorized] = true} or {}
-      end
-      tab.activity_by_category = categories
-      set_tab_activity(tab, activity)
+      set_tab_activity(tab, tab.unread ~= nil)
    end
 
    function state.addLogTab(name, activity)
@@ -374,7 +398,8 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       local tab = {id = last_tab_id, name = name}
       tabs[#tabs + 1] = tab
       state.num_tabs = #tabs
-      button_bar:add(tab.id, tab.name)
+      button_bar:add(tab.id, tab.name, label_utf8)
+      if activity then tab.unread = {[unshared_activity] = true} end
       if activity ~= nil then set_tab_activity(tab, activity) end
       tab_layout_pending = true
       return state.num_tabs
@@ -385,7 +410,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
          local tab = tabs[position]
          name = Trim(name or "")
          tab.name = name ~= "" and name or nil
-         button_bar:rename(tab.id, tab.name)
+         button_bar:rename(tab.id, tab.name, label_utf8)
          state.drawTabs()
          return position
       end
@@ -402,6 +427,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
       button_bar:remove(tab.id)
       table.remove(tabs, position)
+      forget_unread_recipient(position, true)
       if persist_history then
          delete_setting("tab_history_" .. state.num_tabs)
       end
@@ -442,12 +468,11 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
    end
 
-   function state.setTab(i)
-      if type(i) ~= "number" then
-         return
+   local function set_tab(i, bar_is_current)
+      if tab_layout_pending then
+         state.layoutLogContents()
+         bar_is_current = false
       end
-
-      if tab_layout_pending then state.layoutLogContents() end
       local previous = tabs[state.current_tab]
       if previous and previous.rect then
          previous.rect:unInit()
@@ -455,12 +480,19 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
       state.current_tab = math.min(math.max(i, 1), state.num_tabs)
       local tab = tabs[state.current_tab]
-      button_bar:select(tab.id)
       clear_tab_activity(tab)
-
-      state.drawTabs()
+      if bar_is_current then
+         draw_log_contents()
+      else
+         button_bar:select(tab.id)
+         state.drawTabs()
+      end
       Repaint()
       return state.current_tab
+   end
+
+   function state.setTab(i)
+      if type(i) == "number" then return set_tab(i) end
    end
 
    function state.nextTab()
@@ -477,7 +509,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
    end
 
-   function state.chat_scroll_to_end()
+   function state.tab_scroll_to_end()
       local rect = tabs[state.current_tab].rect
       rect:setScroll(rect.num_wrapped_lines - rect.rect_lines + 1, true)
       rect:draw()
@@ -503,8 +535,11 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
    function layout_log_contents(defer_rewrap)
       local bar_height = 0
       if has_tab_bar() then
-         button_bar.utf8 = state.tab_utf8
-         if button_bar.utf8 == nil then button_bar.utf8 = GetOption("utf_8") == 1 end
+         local utf8 = tab_labels_use_utf8()
+         if utf8 ~= label_utf8 then
+            label_utf8 = utf8
+            for _, tab in ipairs(tabs) do button_bar:rename(tab.id, tab.name, utf8) end
+         end
          local interior_width = state.draw_right - state.draw_left + 1
          local bar_width = math.max(interior_width, button_bar:minimum_width())
          bar_height = button_bar:height(bar_width)
@@ -523,8 +558,8 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
             end
          end
          if button_bar.width ~= bar_width or button_bar.left ~= state.draw_left or button_bar.top ~= state.draw_top then
-            assert(button_bar:set_bounds(state.draw_left, state.draw_top, bar_width,
-               state.draw_bottom - state.draw_top - body_height), "Could not fit the log's buttons")
+            assert(button_bar:set_bounds(state.draw_left, state.draw_top, state.draw_right,
+               state.draw_bottom - body_height - 1), "Could not fit the log's buttons")
          end
       end
       local top = state.draw_top + bar_height
@@ -595,35 +630,43 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       WindowFont(state.win, "channels_font", state.font_name, state.font_size, false, false, false, false, 0)
 
       for _, tab in ipairs(tabs) do
-         tab.rect, tab.scrollbar, tab.activity_by_category = nil, nil, nil
+         tab.rect, tab.scrollbar = nil, nil
+         tab.unread = tab.activity and {[unshared_activity] = true} or nil
       end
       restoring_history = true
       tab_layout_pending = true
-      local function on_press(_, position)
-         local shown_categories = tabs[position].activity_by_category
-         if highlight_mode == 2 and shown_categories and next(shown_categories) then
+      local function select_clicked_tab(position)
+         if position == state.current_tab then return end
+         local bar_is_current = true
+         if highlight_mode == 2 then
+            local recipient = "," .. position .. ","
             for i, tab in ipairs(tabs) do
-               if i ~= position and tab.activity then
-                  clear_tab_activity(tab, shown_categories)
-               end
+               if i ~= position and tab.unread and clear_tab_activity(tab, recipient) then bar_is_current = false end
             end
          end
-         state.setTab(position)
+         set_tab(position, bar_is_current)
       end
-      local function on_context_menu(_, position)
-         tabs[position].rect:rightClickMenu()
-      end
-      button_bar = create_button_bar(on_press, on_context_menu)
-      for _, tab in ipairs(tabs) do button_bar:add(tab.id, tab.name) end
+      button_bar = create_button_bar(
+         function(_, _, position) select_clicked_tab(position) end,
+         function(_, position)
+            select_clicked_tab(position)
+            tabs[state.current_tab].rect:rightClickMenu()
+         end)
+      label_utf8 = tab_labels_use_utf8()
+      for _, tab in ipairs(tabs) do button_bar:add(tab.id, tab.name, label_utf8) end
       button_bar:select(current.id)
 
       if persist_history then
-         local saved_activity = restore_table("tabs_activity")
-         if saved_activity then
+         local saved_unread = restore_table("tabs_unread")
+         if saved_unread then
+            for i, tab in ipairs(tabs) do tab.unread = saved_unread[i] end
+            return
+         end
+         local previous_activity = restore_table("tabs_activity")
+         if previous_activity then
             local saved_categories = restore_table("tabs_activity_by_category")
             for i, tab in ipairs(tabs) do
-               tab.activity = saved_activity[i]
-               tab.activity_by_category = saved_categories and saved_categories[i]
+               tab.unread = restore_legacy_unread(previous_activity[i], saved_categories and saved_categories[i])
             end
             return
          end
@@ -653,10 +696,9 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
    end
 
    function state.set_tab_style(style)
-      if button_bar.style == style then return end
-      button_bar:set_style(style)
-      state.drawTabs()
-      save_button_setting("tab_style", tab_style_values[style])
+      if button_bar:set_style(style) then
+         state.drawTabs()
+      end
    end
 
    function state.get_button_margin(edge)
@@ -730,12 +772,50 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       save_button_setting("tab_fill_width", enabled and "1" or "0")
    end
 
+   local function show_help(_, hotspot)
+      if not WindowInfo(help_win, 1) then
+         check(WindowCreate(help_win, 0, 0, 1, 1, miniwin.pos_top_left, miniwin.create_absolute_location, Theme.SECONDARY_BODY))
+         require("miniwindow_z_order").set(help_win, "top")
+      end
+      check(WindowFont(help_win, "channels_font", state.font_name, state.font_size, false, false, false, false, 0))
+      local window_left = WindowInfo(state.win, 10)
+      local window_top = WindowInfo(state.win, 11)
+      local cursor_gap = 32
+      local left = window_left + WindowHotspotInfo(state.win, hotspot, 1) - cursor_gap
+      local right = window_left + WindowHotspotInfo(state.win, hotspot, 3) + cursor_gap
+      local above = window_top + WindowHotspotInfo(state.win, hotspot, 2) - cursor_gap
+      local below = window_top + WindowHotspotInfo(state.win, hotspot, 4) + cursor_gap
+      Theme.Popup(help_win, "channels_font", help_lines, left - 1, window_top, left, right, above, below)
+   end
+
+   local function hide_help()
+      if help_win and WindowInfo(help_win, 5) then check(WindowShow(help_win, false)) end
+   end
+
    function state.drawBackground ()
       state.draw_left, state.draw_top, state.draw_right, state.draw_bottom = Theme.DressWindow(state.win, "channels_font", state.window_title, nil)
       frame_width = WindowInfo(state.win, 3) - (state.draw_right - state.draw_left + 1)
       frame_height = WindowInfo(state.win, 4) - (state.draw_bottom - state.draw_top)
       body_height = math.max(Theme.TextHeight(state.win, "channels_font") + 6, 3 * Theme.RESIZER_SIZE + 10)
       Theme.AddResizeTag(state.win, 2, nil, nil, resize_down, resize_move, resize_release)
+      if help_win then
+         if state.window_title then
+            local font = "channels_font"
+            local height = WindowFontInfo(state.win, font, 1)
+            local x = state.width - WindowTextWidth(state.win, font, "?") - 6
+            local y = math.max(2, (state.draw_top - height) / 2)
+            local right = Theme.DrawTextBox(state.win, font, x - 1, y - 2, "?", false, false)
+            if WindowHotspotInfo(state.win, "<help>", 1) then
+               check(WindowMoveHotspot(state.win, "<help>", x - 3, y - 4, right + 4, y + height))
+            else
+               check(WindowAddHotspot(state.win, "<help>", x - 3, y - 4, right + 4, y + height,
+                  callback_prefix .. "ShowHelp", callback_prefix .. "HideHelp", "", "", "", "", miniwin.cursor_help, 0))
+            end
+         elseif WindowHotspotInfo(state.win, "<help>", 1) then
+            hide_help()
+            check(WindowDeleteHotspot(state.win, "<help>"))
+         end
+      end
    end
 
    function state.ResizeMoveCallback ()
@@ -765,6 +845,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
 
    function state.close()
       if not button_bar then return end
+      if help_win and WindowInfo(help_win, 1) then check(WindowDelete(help_win)) end
       button_bar:destroy()
       movewindow.save_state(state.win)
       WindowDelete(state.win)
@@ -774,8 +855,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
             if tab.rect then
                history[i] = {
                   contents = tab.rect:serializeContents(),
-                  activity = tab.activity,
-                  activity_by_category = tab.activity_by_category,
+                  unread = tab.unread,
                }
             end
          end
@@ -790,6 +870,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
    end
 
    function state.hide()
+      hide_help()
       WindowShow(state.win, false)
    end
 
@@ -817,18 +898,16 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       set_setting("tab_highlight_mode", highlight_mode)
       set_setting("window_title", state.window_title or "")
       if persist_history then
-         local activity, categories = {}, {}
+         local unread = {}
          for i, tab in ipairs(tabs) do
             if tab.rect then
                -- Plugin state is XML, so encode the compressed bytes as text.
                local contents = utils.compress(tab.rect:serializeContents(), 1)
                check(set_setting("tab_history_" .. i, utils.base64encode(contents)))
             end
-            activity[i], categories[i] = tab.activity, tab.activity_by_category
+            unread[i] = tab.unread
          end
-         check(set_setting("tabs_activity", serialize.save("tabs_activity", activity)))
-         check(set_setting("tabs_activity_by_category",
-            serialize.save("tabs_activity_by_category", categories)))
+         check(set_setting("tabs_unread", serialize.save("tabs_unread", unread)))
       end
    end
 
@@ -873,13 +952,13 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
    end
 
-   function state.addToTab(multiline_styles, position, links, category, shown_in_active_tab)
+   function state.addToTab(multiline_styles, position, links, _, shown_in_active_tab)
       if position >= 1 and position <= state.num_tabs then
          local redraw = tab_layout_pending
          if redraw then state.layoutLogContents() end
          local tab = tabs[position]
          local active = tabs[state.current_tab]
-         if append_message(tab, multiline_styles, links, category, active, shown_in_active_tab) then redraw = true end
+         if append_message(tab, multiline_styles, links, unshared_activity, active, shown_in_active_tab) then redraw = true end
          if tab == active then draw_log_contents() end
          return redraw and 1 or 0
       end
@@ -895,12 +974,20 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
          end
       end
 
+      local group = unshared_activity
+      if category and category ~= "" and #positions > 1 and (not shown_in_active_tab or highlight_mode == 0) then
+         local recipients = {}
+         for _, position in ipairs(positions) do
+            if tabs[position] then recipients[#recipients + 1] = position end
+         end
+         group = unread_group(recipients)
+      end
       local redraw = tab_layout_pending
       if redraw then state.layoutLogContents() end
       local active = tabs[state.current_tab]
       for _, position in ipairs(positions) do
          local tab = tabs[position]
-         if tab and append_message(tab, multiline_styles, links, category, active, shown_in_active_tab) then
+         if tab and append_message(tab, multiline_styles, links, group, active, shown_in_active_tab) then
             redraw = true
          end
       end
@@ -944,7 +1031,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
          {
             "Clear Tab",
             function()
-               state.clearTab(state.current_tab)
+               state.clearTab()
             end
          },
          {"-", ""},
@@ -1078,6 +1165,8 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
 
    if #windows == 0 then register_plugin_callbacks() end
    TabbedLogWindows[callback_key] = {
+      ShowHelp = help_lines and show_help,
+      HideHelp = help_lines and hide_help,
       MouseDown = state.MouseDown,
       ResizeMoveCallback = state.ResizeMoveCallback,
       ResizeReleaseCallback = state.ResizeReleaseCallback,
