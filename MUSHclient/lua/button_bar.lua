@@ -1,11 +1,12 @@
 -- Draw a button bar in an existing miniwindow with a loaded font.
--- Set the initial bounds in new() or call set_bounds(left, top, width, available_height).
--- The height limit is optional. set_bounds() returns false if the bar cannot fit.
+-- Call set_bounds(left, top, right, max_bottom) with inclusive pixel coordinates.
+-- Omit max_bottom to allow any height. set_bounds() returns false if the bar cannot fit.
 -- Use minimum_width() and height(width) to measure the bar.
 -- After WindowFont changes the bar's font, the next height() or draw() updates
--- button sizes. Set bar.utf8 to true for UTF-8 labels.
+-- button sizes. Pass true as the third argument to add() for a UTF-8 label.
 --
--- "Tab" is the default style and moves the selected button's row to the bottom.
+-- The default style is "3D Button". Style and selection mode names are case-insensitive.
+-- "Tab" moves the selected button's row to the bottom.
 -- "Rect" and "3D Button" keep the row order. Gaps and margins are in pixels.
 -- After wrapping, fill_width expands rows above the bottom row when adding up
 -- to half of each button's width can fill the available space. In columnar
@@ -13,13 +14,18 @@
 -- the column width and disable fill_width.
 --
 -- Buttons keep their IDs when renamed or moved. A missing label shows the
--- button's position. Call draw() after changing the bar. On a click,
--- on_press(id, position) handles selection if supplied. Otherwise the bar
--- selects the button and requests a redraw if the selection changes.
--- on_context_menu(id, position) runs after selection on right-button release.
--- In empty bar space, it opens the menu for the selected button.
--- on_redraw() handles redraw requests, including those from hover events.
--- Without it, the bar repaints itself.
+-- button's position. Call draw() after changing the bar in code. Either mouse button clears
+-- the button's highlight and applies the selection mode: "click" never stays
+-- active, "toggle" allows one active button, and "multitoggle" toggles each
+-- button independently. Set require_selection to true to activate the first
+-- button and keep at least one active while the bar has buttons. Multitoggle
+-- needs "Rect" or "3D Button". After the bar draws and requests a repaint,
+-- on_left_click receives the button ID, its new active state, and its position.
+-- Left-clicking the last required active button skips on_left_click.
+-- A right click applies the selection on release, then calls on_right_click(id, position).
+-- It can open a menu even when the button must stay active. A right click in empty
+-- space keeps the selection and passes the single-toggle selection, or nil.
+-- on_redraw() can draw other content after the bar draws on a press or hover.
 --
 -- disable() removes the hotspots until the next draw(). draw() also restores
 -- hotspots removed or replaced through the plugin's wrapped MUSHclient calls.
@@ -29,6 +35,7 @@ local events = require "miniwindow_events"
 
 local ButtonBar = {}
 ButtonBar.__index = ButtonBar
+local style_names = {tab = "Tab", rect = "Rect", ["3d button"] = "3D Button"}
 
 local default_horizontal_margin = 5
 local default_top_margin = 2
@@ -108,12 +115,9 @@ end
 
 local function request_redraw(bar)
    if not registering_bar then
-      if bar.on_redraw then
-         bar.on_redraw()
-      else
-         bar:draw()
-         BufferedRepaint()
-      end
+      bar:draw()
+      if bar.on_redraw then bar.on_redraw() end
+      BufferedRepaint()
    elseif registering_bar ~= bar then
       pending_redraws[bar] = true
    end
@@ -127,21 +131,21 @@ end
 
 local function measure_buttons(bar)
    local padding = Theme.HORIZONTAL_BUTTON_PADDING or 20
-   if bar.button_height and bar.padding == padding and bar.layout_utf8 == bar.utf8 then return end
+   if bar.button_height and bar.padding == padding then return end
 
    local font_height = WindowFontInfo(bar.win, bar.font, 1)
    assert(type(font_height) == "number" and font_height > 0, "Invalid button bar font")
    local widest = 0
    for _, button in ipairs(bar.order) do
       local text = label(button)
-      local width = WindowTextWidth(bar.win, bar.font, text, bar.utf8)
+      local width = WindowTextWidth(bar.win, bar.font, text, button.utf8)
       assert(width >= 0, "Could not measure a button label")
       button.text_width = width
       button.natural_width = math.max(1, width + 2 * padding)
       widest = math.max(widest, button.natural_width)
    end
    bar.button_height, bar.widest_button = font_height + 2 * vertical_padding, widest
-   bar.padding, bar.layout_utf8, bar.rows = padding, bar.utf8, nil
+   bar.padding, bar.rows = padding, nil
 end
 
 local function width_growth_limit(button)
@@ -218,6 +222,10 @@ local function pack_rows(bar, width, rows)
    return count, right
 end
 
+local function bottom_row_index(bar, last)
+   return bar.style == "Tab" and bar.active and bar.active.row or last
+end
+
 local function layout(bar)
    assert(bar.width, "Set the button bar bounds before drawing")
    measure_buttons(bar)
@@ -226,7 +234,7 @@ local function layout(bar)
    local rows = {}
    local count, right = pack_rows(bar, bar.width, rows)
    rows[count + 1] = #bar.order + 1 -- Exclusive end of the last row.
-   local bottom_row = bar.style == "Tab" and bar.active.row or count
+   local bottom_row = bottom_row_index(bar, count)
    if bar.columnar then
       if bar.fill_width and not bar.column_width and count > 1 then
          fill_columns(bar.order, rows, bottom_row, right)
@@ -333,7 +341,7 @@ end
 
 local function paint_button(bar, button, top, bottom, divider_y, hovered)
    if button.right <= 0 or divider_y < 0 then return end
-   local active = button == bar.active
+   local active = button.active
    local background, text = Theme.CLICKABLE, Theme.CLICKABLE_TEXT
    if active then
       background, text = Theme.PRIMARY_BODY, Theme.BODY_TEXT
@@ -347,7 +355,7 @@ local function paint_button(bar, button, top, bottom, divider_y, hovered)
    if bar.style == "3D Button" then
       local tinted = not active and (hovered or button.highlight)
       -- The theme uses inclusive right and bottom coordinates.
-      Theme.Draw3DTextBox(bar.win, bar.font, left, top, label(button), bar.utf8, active, bar.padding, nil,
+      Theme.Draw3DTextBox(bar.win, bar.font, left, top, label(button), button.utf8, active, bar.padding, nil,
          right - left - 1, bottom - top - 1, tinted and background or nil, tinted and text or nil,
          bar.columnar and bar.padding or 0, button.text_width)
       return
@@ -366,7 +374,7 @@ local function paint_button(bar, button, top, bottom, divider_y, hovered)
    if bar.columnar then text_right = math.min(text_right, right - bar.padding) end
    if text_left < text_right and text_right > 0 and text_bottom > 0 then
       local width = WindowText(bar.win, bar.font, label(button), text_left, text_top,
-         text_right, text_bottom, text, bar.utf8)
+         text_right, text_bottom, text, button.utf8)
       assert(width >= 0, "Could not draw a button label")
    end
 end
@@ -385,33 +393,45 @@ local function paint_row(bar, row, top, bottom, is_bottom_row, hover_x)
       WindowLine(bar.win, bar.left, divider_y, bar.left + bar.width, divider_y,
          line_color, miniwin.pen_solid + miniwin.pen_endcap_flat, 1)
    end
-   if bar.active.row == row then
+   if bar.active and bar.active.row == row then
       paint_button(bar, bar.active, top, bottom, divider_y)
    end
 end
 
 -- Public interface.
-function ButtonBar.new(win, font, on_press, on_context_menu, on_redraw, style, left, top, width,
-   horizontal_gap, vertical_gap, fill_width, columnar, column_width)
+function ButtonBar.new(win, font, selection_mode, require_selection, style, on_left_click, on_right_click, on_redraw,
+   left, top, width, horizontal_gap, vertical_gap, fill_width, columnar, column_width)
+   if selection_mode == nil then selection_mode = "toggle" end
+   local mode = type(selection_mode) == "string" and selection_mode:lower()
+   assert(mode == "click" or mode == "toggle" or mode == "multitoggle",
+      "Unknown button bar selection mode: " .. tostring(selection_mode))
+   assert(require_selection == nil or type(require_selection) == "boolean", "require_selection must be a boolean")
+   assert(not require_selection or mode ~= "click", "Click buttons cannot require a selection")
    local bar = setmetatable({
       win = win,
       font = assert(font, "A button bar needs a font ID"),
-      style = "Tab",
-      on_press = on_press,
-      on_context_menu = on_context_menu,
+      selection_mode = mode,
+      require_selection = require_selection == true,
+      active_count = 0,
+      on_left_click = on_left_click,
+      on_right_click = on_right_click,
       on_redraw = on_redraw,
       order = {},
       by_id = {},
       drawn = {},
    }, ButtonBar)
-   if style ~= nil then bar:set_style(style) end
-   if width ~= nil then bar:set_bounds(left or 0, top or 0, width) end
+   if style == nil then style = "3D Button" end
+   bar:set_style(style)
+   if width ~= nil then
+      left = left or 0
+      bar:set_bounds(left, top or 0, left + width - 1)
+   end
    if horizontal_gap ~= nil then bar:set_horizontal_gap(horizontal_gap) end
    if vertical_gap ~= nil then bar:set_vertical_gap(vertical_gap) end
    if fill_width then bar:set_fill_width(fill_width) end
    if columnar then bar:set_columnar(columnar) end
    if column_width ~= nil then bar:set_column_width(column_width) end
-   if on_context_menu then
+   if on_right_click then
       -- MUSHclient tests hotspots in ID order. Test the buttons before the bar.
       bar.menu_hotspot = {bar = bar, hotspot = "z_ButtonBar_" .. GetUniqueID()}
    end
@@ -420,19 +440,21 @@ function ButtonBar.new(win, font, on_press, on_context_menu, on_redraw, style, l
 end
 
 function ButtonBar:set_style(style)
-   assert(style == "Tab" or style == "Rect" or style == "3D Button",
+   style = assert(type(style) == "string" and style_names[style:lower()],
       "Unknown button bar style: " .. tostring(style))
-   if self.style ~= style then
-      self.style = style
-      self.rows = nil
-   end
+   assert(style ~= "Tab" or self.selection_mode ~= "multitoggle", "Multitoggle requires Rect or 3D Button style")
+   if self.style == style then return false end
+   self.style = style
+   self.rows = nil
+   return true
 end
 
-function ButtonBar:set_bounds(left, top, width, available_height)
+function ButtonBar:set_bounds(left, top, right, max_bottom)
+   local width = right - left + 1
    assert(width >= 0, "Button bar width must be at least zero")
    if width < self:minimum_width() then return false end
 
-   if available_height ~= nil and self:height(width) > available_height then return false end
+   if max_bottom ~= nil and top + self:height(width) - 1 > max_bottom then return false end
    if self.left ~= left or self.width ~= width then self.rows = nil end
    self.left, self.top, self.width = left, top, width
    return true
@@ -493,28 +515,33 @@ function ButtonBar:set_column_width(width)
    end
 end
 
-function ButtonBar:add(id, name)
+local function set_label(button, name, utf8)
+   assert(name == nil or type(name) == "string", "A button label must be a string")
+   assert(utf8 == nil or type(utf8) == "boolean", "utf8 must be a boolean")
+   button.label = name
+   button.utf8 = utf8 == true
+   button.bar.rows, button.bar.button_height = nil, nil
+end
+
+function ButtonBar:add(id, name, utf8)
    assert(type(id) == "string" or type(id) == "number", "A button ID must be a string or a number")
    assert(not self.by_id[id], "Duplicate button ID: " .. tostring(id))
-   assert(name == nil or type(name) == "string", "A button label must be a string")
    local button = {
       id = id,
-      label = name,
+      active = false,
       position = #self.order + 1,
       bar = self,
       hotspot = "ButtonBar_" .. GetUniqueID(),
    }
+   set_label(button, name, utf8)
    self.order[button.position] = button
    self.by_id[id] = button
-   self.active = self.active or button
-   self.rows, self.button_height = nil, nil
+   if self.require_selection and button.position == 1 then self:select(id) end
    return id
 end
 
-function ButtonBar:rename(id, name)
-   assert(name == nil or type(name) == "string", "A button label must be a string")
-   get_button(self, id).label = name
-   self.rows, self.button_height = nil, nil
+function ButtonBar:rename(id, name, utf8)
+   set_label(get_button(self, id), name, utf8)
 end
 
 function ButtonBar:remove(id)
@@ -526,26 +553,52 @@ function ButtonBar:remove(id)
    for i = position, #self.order do
       self.order[i].position = i
    end
-   if self.active == button then
-      self.active = self.order[position] or self.order[position - 1]
+   self.rows, self.button_height = nil, nil
+   if button.active then
+      self.active_count = self.active_count - 1
+      if self.active == button then self.active = nil end
+      if self.require_selection and self.active_count == 0 then
+         local neighbor = self.order[position] or self.order[position - 1]
+         if neighbor then self:select(neighbor.id) end
+      end
    end
-   if not self.active and self.menu_hotspot and self.drawn[self.menu_hotspot] then
+   if #self.order == 0 and self.menu_hotspot and self.drawn[self.menu_hotspot] then
       remove_hotspot(self, self.menu_hotspot)
    end
-   self.rows, self.button_height = nil, nil
 end
 
-function ButtonBar:select(id)
+function ButtonBar:select(id, active)
    local button = get_button(self, id)
-   local changed = self.active ~= button
-   if self.rows and self.style == "Tab" and self.fill_width and self.active.row ~= button.row then
-      self.rows = nil
+   if active == nil then active = true end
+   assert(type(active) == "boolean", "Button selection must be true or false")
+   assert(not active or self.selection_mode ~= "click", "Click buttons cannot stay active")
+   if button.active == active then return false end
+   if not active and self.require_selection and self.active_count == 1 then return false end
+   if self.selection_mode == "toggle" then
+      local previous = self.active
+      if previous then previous.active = false end
+      self.active = active and button or nil
+      self.active_count = active and 1 or 0
+      if self.rows and self.style == "Tab" and self.fill_width then
+         local last = #self.rows - 1
+         if (previous and previous.row or last) ~= bottom_row_index(self, last) then self.rows = nil end
+      end
+   else
+      self.active_count = self.active_count + (active and 1 or -1)
    end
-   self.active = button
-   return changed
+   button.active = active
+   return true
 end
 
-function ButtonBar:selected()
+function ButtonBar:selected(id)
+   if id ~= nil then return get_button(self, id).active end
+   if self.selection_mode == "multitoggle" then
+      local ids = {}
+      for _, button in ipairs(self.order) do
+         if button.active then ids[#ids + 1] = button.id end
+      end
+      return ids
+   end
    return self.active and self.active.id
 end
 
@@ -559,7 +612,7 @@ end
 
 function ButtonBar:button_at(position)
    local button = self.order[position]
-   if button then return button.id, label(button) end
+   if button then return button.id, label(button), button.utf8 end
 end
 
 function ButtonBar:buttons()
@@ -595,7 +648,7 @@ function ButtonBar:draw()
    layout(self)
    local last = #self.rows - 1
 
-   local bottom_row = self.style == "Tab" and self.active.row or last
+   local bottom_row = bottom_row_index(self, last)
    local first_top = self.top + (self.top_margin or default_top_margin)
    local step = row_step(self)
    for slot = 1, last do
@@ -642,16 +695,18 @@ end
 function ButtonBar:destroy()
    self:disable()
    self.order, self.by_id, self.active = {}, {}, nil
+   self.active_count = 0
    self.rows, self.button_height = nil, nil
 end
 
-local function select_button(button)
+local function click_button(button)
    local bar = button.bar
-   if bar.on_press then
-      bar.on_press(button.id, button.position)
-   elseif bar:select(button.id) then
+   local accepted = bar.selection_mode == "click" or bar:select(button.id, not button.active)
+   if accepted or button.highlight then
+      button.highlight = nil
       request_redraw(bar)
    end
+   return accepted
 end
 
 -- MUSHclient resolves hotspot callbacks by name in the plugin's Lua state.
@@ -661,23 +716,25 @@ ButtonBarHotspots = {
       if button then request_redraw(button.bar) end
    end,
    press = function(flags, hotspot)
+      if bit.band(flags, miniwin.hotspot_got_lh_mouse) == 0 then return end
       local button = hotspot_buttons[hotspot]
       if not button then return end
-      -- Moving the row on right-button down can prevent MUSHclient from sending the release.
-      if button.bar.on_context_menu and bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0 then return end
-      select_button(button)
+      if click_button(button) and button.bar.on_left_click then
+         button.bar.on_left_click(button.id, button.active, button.position)
+      end
    end,
    release = function(flags, hotspot)
+      if bit.band(flags, miniwin.hotspot_got_rh_mouse) == 0 then return end
       local button = hotspot_buttons[hotspot]
-      if button and button.bar.on_context_menu and bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0 then
-         local bar = button.bar
-         if button == bar.menu_hotspot then
-            if bar.active then bar.on_context_menu(bar.active.id, bar.active.position) end
-            return
-         end
-         select_button(button)
-         if bar.by_id[button.id] == button then bar.on_context_menu(button.id, button.position) end
+      if not button then return end
+      local bar = button.bar
+      if button == bar.menu_hotspot then
+         button = bar.active
+      else
+         -- Selecting a wrapped tab can move its hotspot before mouse-up.
+         click_button(button)
       end
+      if bar.on_right_click then bar.on_right_click(button and button.id, button and button.position) end
    end,
 }
 

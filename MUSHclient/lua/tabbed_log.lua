@@ -4,7 +4,8 @@
 -- Create the first log before OnPluginInstall so it receives the install callback.
 -- MUSHclient calls the shared lifecycle handlers for all logs, then the plugin's custom callback.
 -- Enable save_state in the plugin to write settings to disk.
--- Pass button_style to use the layout arguments and skip saved button bar settings.
+-- Pass the plugin's button style directly. The plugin can save a user-selected style.
+-- An explicit style uses the layout arguments and skips saved layout settings.
 -- Pass nil for tab_utf8 to follow the world's output encoding.
 -- Pass help_lines to show a help popup when the pointer is over the title bar's question mark.
 -- Use addToTabs to append a message to a list of tab positions and redraw the log.
@@ -18,17 +19,6 @@ require "scrollbar"
 require "serialize"
 local ButtonBar = require "button_bar"
 local callback_proxy = require "callback_proxy"
-
--- Keep the stored values for existing style selections.
-local tab_style_names = {
-   classic = "Tab",
-   rectangular = "Rect",
-   ["3d"] = "3D Button",
-}
-local tab_style_values = {}
-for value, name in pairs(tab_style_names) do
-   tab_style_values[name] = value
-end
 
 local TabbedLog = {}
 local unshared_activity = ""
@@ -148,6 +138,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
    local restoring_history = false
    local tab_layout_pending = true
    local button_bar
+   local label_utf8
    local frame_width, frame_height, body_height
    local pending_resize_x, pending_resize_y
    state.default_width = assert(default_width, "A tabbed log needs a default width")
@@ -186,6 +177,11 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       tab.activity = activity
    end
 
+   local function tab_labels_use_utf8()
+      if state.tab_utf8 ~= nil then return state.tab_utf8 end
+      return GetOption("utf_8") == 1
+   end
+
    local function clear_tab_activity(tab, recipient)
       if recipient then
          for group in pairs(tab.unread) do
@@ -195,6 +191,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
       tab.unread = nil
       set_tab_activity(tab, false)
+      return true
    end
 
    local function forget_unread_recipient(position, removed)
@@ -244,10 +241,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
          state.width, state.height = WindowInfo(state.win, 3), WindowInfo(state.win, 4)
          -- Restore the drawn bounds if the button bar already accepted the resize.
          if state.draw_right and has_tab_bar() then
-            local bar_width = state.draw_right - state.draw_left + 1
-            if button_bar.width ~= bar_width then
-               button_bar:set_bounds(state.draw_left, state.draw_top, bar_width)
-            end
+            button_bar:set_bounds(state.draw_left, state.draw_top, state.draw_right)
          end
          check(status)
       end
@@ -293,8 +287,12 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       local height = math.max(min_height, math.min(max_height, state.start_height + y - state.starty))
       -- Block a narrower layout if it needs more height than the drag allows.
       local available_height = math.min(max_height, math.max(state.height, height)) - frame_height - body_height
-      if available_height < 0
-         or (show_bar and not button_bar:set_bounds(state.draw_left, state.draw_top, width - frame_width, available_height)) then return end
+      if available_height < 0 then return end
+      if show_bar then
+         local right = state.draw_left + width - frame_width - 1
+         local max_bottom = state.draw_top + available_height - 1
+         if not button_bar:set_bounds(state.draw_left, state.draw_top, right, max_bottom) then return end
+      end
       local bar_height = show_bar and button_bar:height() or 0
       height = math.max(height, frame_height + body_height + bar_height)
       resize_window(width, height, 0x00ff00)
@@ -302,13 +300,8 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       draw_tabs_and_log()
    end
 
-   local function create_button_bar(on_press, on_context_menu)
-      local style = button_style
-      if button_style == nil then
-         local saved_style = get_setting("tab_style")
-         style = saved_style and assert(tab_style_names[saved_style], "Unknown saved tab style: " .. saved_style)
-      end
-      local bar = ButtonBar.new(state.win, "channels_font", on_press, on_context_menu, nil, style)
+   local function create_button_bar(on_left_click, on_right_click)
+      local bar = ButtonBar.new(state.win, "channels_font", "toggle", true, button_style, on_left_click, on_right_click)
       if button_style ~= nil then
          bar:set_horizontal_gap(horizontal_gap)
          bar:set_vertical_gap(vertical_gap)
@@ -405,7 +398,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       local tab = {id = last_tab_id, name = name}
       tabs[#tabs + 1] = tab
       state.num_tabs = #tabs
-      button_bar:add(tab.id, tab.name)
+      button_bar:add(tab.id, tab.name, label_utf8)
       if activity then tab.unread = {[unshared_activity] = true} end
       if activity ~= nil then set_tab_activity(tab, activity) end
       tab_layout_pending = true
@@ -417,7 +410,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
          local tab = tabs[position]
          name = Trim(name or "")
          tab.name = name ~= "" and name or nil
-         button_bar:rename(tab.id, tab.name)
+         button_bar:rename(tab.id, tab.name, label_utf8)
          state.drawTabs()
          return position
       end
@@ -475,12 +468,11 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
    end
 
-   function state.setTab(i)
-      if type(i) ~= "number" then
-         return
+   local function set_tab(i, bar_is_current)
+      if tab_layout_pending then
+         state.layoutLogContents()
+         bar_is_current = false
       end
-
-      if tab_layout_pending then state.layoutLogContents() end
       local previous = tabs[state.current_tab]
       if previous and previous.rect then
          previous.rect:unInit()
@@ -488,12 +480,19 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
       state.current_tab = math.min(math.max(i, 1), state.num_tabs)
       local tab = tabs[state.current_tab]
-      button_bar:select(tab.id)
       clear_tab_activity(tab)
-
-      state.drawTabs()
+      if bar_is_current then
+         draw_log_contents()
+      else
+         button_bar:select(tab.id)
+         state.drawTabs()
+      end
       Repaint()
       return state.current_tab
+   end
+
+   function state.setTab(i)
+      if type(i) == "number" then return set_tab(i) end
    end
 
    function state.nextTab()
@@ -536,8 +535,11 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
    function layout_log_contents(defer_rewrap)
       local bar_height = 0
       if has_tab_bar() then
-         button_bar.utf8 = state.tab_utf8
-         if button_bar.utf8 == nil then button_bar.utf8 = GetOption("utf_8") == 1 end
+         local utf8 = tab_labels_use_utf8()
+         if utf8 ~= label_utf8 then
+            label_utf8 = utf8
+            for _, tab in ipairs(tabs) do button_bar:rename(tab.id, tab.name, utf8) end
+         end
          local interior_width = state.draw_right - state.draw_left + 1
          local bar_width = math.max(interior_width, button_bar:minimum_width())
          bar_height = button_bar:height(bar_width)
@@ -556,8 +558,8 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
             end
          end
          if button_bar.width ~= bar_width or button_bar.left ~= state.draw_left or button_bar.top ~= state.draw_top then
-            assert(button_bar:set_bounds(state.draw_left, state.draw_top, bar_width,
-               state.draw_bottom - state.draw_top - body_height), "Could not fit the log's buttons")
+            assert(button_bar:set_bounds(state.draw_left, state.draw_top, state.draw_right,
+               state.draw_bottom - body_height - 1), "Could not fit the log's buttons")
          end
       end
       local top = state.draw_top + bar_height
@@ -633,22 +635,25 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
       end
       restoring_history = true
       tab_layout_pending = true
-      local function on_press(_, position)
+      local function select_clicked_tab(position)
+         if position == state.current_tab then return end
+         local bar_is_current = true
          if highlight_mode == 2 then
             local recipient = "," .. position .. ","
             for i, tab in ipairs(tabs) do
-               if i ~= position and tab.unread then
-                  clear_tab_activity(tab, recipient)
-               end
+               if i ~= position and tab.unread and clear_tab_activity(tab, recipient) then bar_is_current = false end
             end
          end
-         state.setTab(position)
+         set_tab(position, bar_is_current)
       end
-      local function on_context_menu(_, position)
-         tabs[position].rect:rightClickMenu()
-      end
-      button_bar = create_button_bar(on_press, on_context_menu)
-      for _, tab in ipairs(tabs) do button_bar:add(tab.id, tab.name) end
+      button_bar = create_button_bar(
+         function(_, _, position) select_clicked_tab(position) end,
+         function(_, position)
+            select_clicked_tab(position)
+            tabs[state.current_tab].rect:rightClickMenu()
+         end)
+      label_utf8 = tab_labels_use_utf8()
+      for _, tab in ipairs(tabs) do button_bar:add(tab.id, tab.name, label_utf8) end
       button_bar:select(current.id)
 
       if persist_history then
@@ -691,10 +696,9 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
    end
 
    function state.set_tab_style(style)
-      if button_bar.style == style then return end
-      button_bar:set_style(style)
-      state.drawTabs()
-      save_button_setting("tab_style", tab_style_values[style])
+      if button_bar:set_style(style) then
+         state.drawTabs()
+      end
    end
 
    function state.get_button_margin(edge)
@@ -1027,7 +1031,7 @@ function TabbedLog.new(name, title, file_suffix, num_tabs, first_tab, persist_hi
          {
             "Clear Tab",
             function()
-               state.clearTab(state.current_tab)
+               state.clearTab()
             end
          },
          {"-", ""},
