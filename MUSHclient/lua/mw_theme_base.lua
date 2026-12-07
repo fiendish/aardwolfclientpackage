@@ -374,6 +374,7 @@ Theme.button_metrics = {}
 Theme.STYLE_3D = "STYLE_3D"
 Theme.STYLE_FLAT = "STYLE_FLAT"
 Theme.STYLE_TRANSPARENT = "STYLE_TRANSPARENT"
+Theme.STYLE_TAB = "STYLE_TAB"
 
 function AddButton(win, button_id, font, left, top, text, utf8, x_padding, y_padding, tooltip, mousedown_callback, mouseup_callback, width, height, style)
    local right, bottom
