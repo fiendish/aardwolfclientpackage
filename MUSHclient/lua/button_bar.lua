@@ -5,9 +5,10 @@
 -- After WindowFont changes the bar's font, the next height() or draw() updates
 -- button sizes. Pass true as the third argument to add() for a UTF-8 label.
 --
--- The default style is "3D Button". Style and selection mode names are case-insensitive.
--- "Tab" moves the selected button's row to the bottom.
--- "Rect" and "3D Button" keep the row order. Gaps and margins are in pixels.
+-- The default style is Theme.STYLE_3D. Style and selection mode names are case-insensitive.
+-- Theme.STYLE_TAB moves the selected button's row to the bottom.
+-- Other styles keep the row order. Theme.STYLE_TRANSPARENT shows the window behind
+-- idle buttons on a transparent miniwindow. Gaps and margins are in pixels.
 -- After wrapping, fill_width expands rows above the bottom row when adding up
 -- to half of each button's width can fill the available space. In columnar
 -- mode, the widest button sets the base column width. Set column_width to fix
@@ -19,7 +20,7 @@
 -- active, "toggle" allows one active button, and "multitoggle" toggles each
 -- button independently. Set require_selection to true to activate the first
 -- button and keep at least one active while the bar has buttons. Multitoggle
--- needs "Rect" or "3D Button". After the bar draws and requests a repaint,
+-- supports the flat, transparent, and 3D styles. After the bar draws and requests a repaint,
 -- on_left_click receives the button ID, its new active state, and its position.
 -- Left-clicking the last required active button skips on_left_click.
 -- A right click applies the selection on release, then calls on_right_click(id, position).
@@ -35,7 +36,6 @@ local events = require "miniwindow_events"
 
 local ButtonBar = {}
 ButtonBar.__index = ButtonBar
-local style_names = {tab = "Tab", rect = "Rect", ["3d button"] = "3D Button"}
 
 local default_horizontal_margin = 5
 local default_top_margin = 2
@@ -202,7 +202,7 @@ local function pack_rows(bar, width, rows)
    local origin = bar.left or 0
    local left = origin + (bar.left_margin or default_horizontal_margin)
    local right = origin + width - (bar.right_margin or default_horizontal_margin)
-   local gap = bar.horizontal_gap or (bar.style == "Tab" and 0 or 2)
+   local gap = bar.horizontal_gap or (bar.style == Theme.STYLE_TAB and 0 or 2)
    local column_width = bar.columnar and (bar.column_width or bar.widest_button)
    local x, count = left, 0
    for i, button in ipairs(bar.order) do
@@ -223,7 +223,7 @@ local function pack_rows(bar, width, rows)
 end
 
 local function bottom_row_index(bar, last)
-   return bar.style == "Tab" and bar.active and bar.active.row or last
+   return bar.style == Theme.STYLE_TAB and bar.active and bar.active.row or last
 end
 
 local function layout(bar)
@@ -339,12 +339,16 @@ local function draw_tab(win, left, top, right, bottom, radius_y, fill)
    fill_rect(win, left + 1, center_y, right - 1, bottom, fill)
 end
 
-local function paint_button(bar, button, top, bottom, divider_y, hovered)
+local function paint_button(bar, button, top, bottom, divider_y, hovered, transparent_color)
    if button.right <= 0 or divider_y < 0 then return end
    local active = button.active
-   local background, text = Theme.CLICKABLE, Theme.CLICKABLE_TEXT
+   local background, text = transparent_color or Theme.CLICKABLE, Theme.CLICKABLE_TEXT
    if active then
-      background, text = Theme.PRIMARY_BODY, Theme.BODY_TEXT
+      if transparent_color then
+         background, text = Theme.CLICKABLE_TEXT, Theme.CLICKABLE
+      else
+         background, text = Theme.PRIMARY_BODY, Theme.BODY_TEXT
+      end
    elseif hovered then
       background, text = Theme.CLICKABLE_HOVER, Theme.CLICKABLE_HOVER_TEXT
    elseif button.highlight then
@@ -352,7 +356,7 @@ local function paint_button(bar, button, top, bottom, divider_y, hovered)
    end
 
    local left, right = button.left, button.right
-   if bar.style == "3D Button" then
+   if bar.style == Theme.STYLE_3D then
       local tinted = not active and (hovered or button.highlight)
       -- The theme uses inclusive right and bottom coordinates.
       Theme.Draw3DTextBox(bar.win, bar.font, left, top, label(button), button.utf8, active, bar.padding, nil,
@@ -363,7 +367,7 @@ local function paint_button(bar, button, top, bottom, divider_y, hovered)
 
    local text_left, text_right = left + button.text_inset, right
    local text_top, text_bottom = top + vertical_padding, bottom - vertical_padding
-   if bar.style == "Tab" then
+   if bar.style == Theme.STYLE_TAB then
       draw_tab(bar.win, left, top, right, divider_y + 1, 2 + text_bottom - text_top, background)
    else
       WindowCircleOp(bar.win, miniwin.circle_rectangle, left, top, right, bottom,
@@ -379,22 +383,22 @@ local function paint_button(bar, button, top, bottom, divider_y, hovered)
    end
 end
 
-local function paint_row(bar, row, top, bottom, is_bottom_row, hover_x)
+local function paint_row(bar, row, top, bottom, is_bottom_row, hover_x, transparent_color)
    local divider_y = is_bottom_row and bar.bottom_margin == 0 and bottom - 1 or bottom
    for i = bar.rows[row], bar.rows[row + 1] - 1 do
       local button = bar.order[i]
       if button ~= bar.active then
          local hovered = hover_x and hover_x >= button.left and hover_x < button.right
-         paint_button(bar, button, top, bottom, divider_y, hovered)
+         paint_button(bar, button, top, bottom, divider_y, hovered, transparent_color)
       end
    end
-   if bar.style == "Tab" then
+   if bar.style == Theme.STYLE_TAB then
       local line_color = is_bottom_row and Theme.THREE_D_HIGHLIGHT or Theme.THREE_D_SOFTSHADOW
       WindowLine(bar.win, bar.left, divider_y, bar.left + bar.width, divider_y,
          line_color, miniwin.pen_solid + miniwin.pen_endcap_flat, 1)
    end
    if bar.active and bar.active.row == row then
-      paint_button(bar, bar.active, top, bottom, divider_y)
+      paint_button(bar, bar.active, top, bottom, divider_y, false, transparent_color)
    end
 end
 
@@ -420,7 +424,7 @@ function ButtonBar.new(win, font, selection_mode, require_selection, style, on_l
       by_id = {},
       drawn = {},
    }, ButtonBar)
-   if style == nil then style = "3D Button" end
+   if style == nil then style = Theme.STYLE_3D end
    bar:set_style(style)
    if width ~= nil then
       left = left or 0
@@ -439,10 +443,11 @@ function ButtonBar.new(win, font, selection_mode, require_selection, style, on_l
    return bar
 end
 
-function ButtonBar:set_style(style)
-   style = assert(type(style) == "string" and style_names[style:lower()],
-      "Unknown button bar style: " .. tostring(style))
-   assert(style ~= "Tab" or self.selection_mode ~= "multitoggle", "Multitoggle requires Rect or 3D Button style")
+function ButtonBar:set_style(value)
+   local style = type(value) == "string" and value:upper()
+   assert(style == Theme.STYLE_3D or style == Theme.STYLE_FLAT
+      or style == Theme.STYLE_TAB or style == Theme.STYLE_TRANSPARENT, "Unknown button bar style: " .. tostring(value))
+   assert(style ~= Theme.STYLE_TAB or self.selection_mode ~= "multitoggle", "Theme.STYLE_TAB does not support multitoggle")
    if self.style == style then return false end
    self.style = style
    self.rows = nil
@@ -579,7 +584,7 @@ function ButtonBar:select(id, active)
       if previous then previous.active = false end
       self.active = active and button or nil
       self.active_count = active and 1 or 0
-      if self.rows and self.style == "Tab" and self.fill_width then
+      if self.rows and self.style == Theme.STYLE_TAB and self.fill_width then
          local last = #self.rows - 1
          if (previous and previous.row or last) ~= bottom_row_index(self, last) then self.rows = nil end
       end
@@ -672,13 +677,17 @@ function ButtonBar:draw()
       mouse_x, mouse_y = WindowInfo(self.win, 14), WindowInfo(self.win, 15)
    end
 
-   fill_rect(self.win, self.left, self.top, self.left + self.width, bar_bottom, Theme.SECONDARY_BODY)
+   local transparent_color
+   if self.style == Theme.STYLE_TRANSPARENT and bit.test(WindowInfo(self.win, 8), miniwin.create_transparent) then
+      transparent_color = WindowInfo(self.win, 9)
+   end
+   fill_rect(self.win, self.left, self.top, self.left + self.width, bar_bottom, transparent_color or Theme.SECONDARY_BODY)
    for slot = 1, last do
       local row = displayed_row(slot, last, bottom_row)
       local top = first_top + (slot - 1) * step
       local bottom = top + self.button_height
       local hover_x = mouse_y and mouse_y >= top and mouse_y < bottom and mouse_x
-      paint_row(self, row, top, bottom, slot == last, hover_x)
+      paint_row(self, row, top, bottom, slot == last, hover_x, transparent_color)
    end
    if not registering_bar and next(pending_redraws) then
       local redraws = pending_redraws

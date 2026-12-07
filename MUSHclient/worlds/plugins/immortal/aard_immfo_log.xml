@@ -86,7 +86,7 @@ local log = TabbedLog.new(
    true,      -- Keep history.
    0, 140, 656 + Theme.RESIZER_SIZE + 2, 133, -- Default window bounds.
    nil, -- Use the world's output encoding for tab names.
-   "3D Button",
+   Theme.STYLE_3D,
    3, 3,         -- Horizontal and vertical gaps.
    3, 3, 3, 3,   -- Left, right, top, and bottom margins.
    false, true,  -- Columnar and Align Justified.
