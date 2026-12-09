@@ -104,7 +104,6 @@ function ___capture_more(name, line, wildcards, styles)
    local i = name:sub(28)
    local capture = ___storage[i]
    if not capture or not capture.captured_lines then return end
-   table.insert(capture.captured_lines, styles)
    capture.end_tag_count = capture.end_tag_count - 1
    if capture.end_tag_count <= 1 then
       EnableTrigger("tag_captures_module___more_"..i, false)
@@ -151,8 +150,8 @@ function ___create_capture(i, start_line)
       AddTriggerEx(
          "tag_captures_module___more_"..i,
          end_tag,
-         "StopEvaluatingTriggers(true)",
-         (tags_are_regexp and trigger_flag.RegularExpression or 0) + (omit_response_from_output and trigger_flag.OmitFromLog or 0) + (omit_response_from_output and trigger_flag.OmitFromOutput or 0) + trigger_flag.Temporary + trigger_flag.Enabled,
+         "",
+         (tags_are_regexp and trigger_flag.RegularExpression or 0) + trigger_flag.KeepEvaluating + trigger_flag.Temporary + trigger_flag.Enabled,
          -1, 0, "", "Capture.___capture_more", sendto.script, ___storage[i]["sequence_low"]
       )
    end
