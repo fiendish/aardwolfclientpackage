@@ -22,7 +22,8 @@ function tagged_output(
                                --    end_line is the text of the line with the end tag
    send_via_execute,           -- A boolean indicating whether the command should be sent via Execute instead of Send (true means use Execute, false/nil means use Send).
    timeout_callback,            -- A function to be called if the capture times out.
-   timeout_duration            -- The number of seconds to wait before timing out. Default 20 seconds.
+   timeout_duration,           -- The number of seconds to wait before timing out. Default 20 seconds.
+   end_tag_count               -- The number of times the end tag must match before the capture ends. Default 1.
 )
    local manual_tags = false
 
@@ -38,7 +39,8 @@ function tagged_output(
       send_via_execute,
       manual_tags,
       timeout_callback,
-      timeout_duration
+      timeout_duration,
+      end_tag_count
    )
 end
 
@@ -98,10 +100,24 @@ function ___capture_body(name, line, wildcards, styles)
    end
 end
 
+function ___capture_more(name, line, wildcards, styles)
+   local i = name:sub(28)
+   local capture = ___storage[i]
+   if not capture or not capture.captured_lines then return end
+   capture.end_tag_count = capture.end_tag_count - 1
+   if capture.end_tag_count <= 1 then
+      EnableTrigger("tag_captures_module___more_"..i, false)
+      EnableTrigger("tag_captures_module___end_"..i, true)
+   end
+end
+
 function ___capture_end(name, line, wildcards, styles)
    local i = name:sub(27)
    local capture = ___storage[i]
    if not capture or not capture.captured_lines then return end
+   if capture.more_end_tags then
+      DeleteTrigger("tag_captures_module___more_"..i)
+   end
    -- Reserve the ID until its scheduled timeout fires, without retaining output.
    ___storage[i] = {}
    capture.timeout_callback = nil
@@ -128,6 +144,17 @@ function ___create_capture(i, start_line)
       (tags_are_regexp and trigger_flag.RegularExpression or 0) + trigger_flag.OmitFromLog + trigger_flag.OmitFromOutput + trigger_flag.Temporary + trigger_flag.OneShot + trigger_flag.Enabled,
       -1, 0, "", "Capture.___capture_end", sendto.script, ___storage[i]["sequence_low"]
    )
+   if ___storage[i]["end_tag_count"] > 1 then
+      ___storage[i]["more_end_tags"] = true
+      EnableTrigger("tag_captures_module___end_"..i, false)
+      AddTriggerEx(
+         "tag_captures_module___more_"..i,
+         end_tag,
+         "",
+         (tags_are_regexp and trigger_flag.RegularExpression or 0) + trigger_flag.KeepEvaluating + trigger_flag.Temporary + trigger_flag.Enabled,
+         -1, 0, "", "Capture.___capture_more", sendto.script, ___storage[i]["sequence_low"]
+      )
+   end
 end
 
 function ___terminate(i)
@@ -135,6 +162,9 @@ function ___terminate(i)
    ___storage[i] = nil
    DeleteTrigger("tag_captures_module___start_"..i)
    DeleteTrigger("tag_captures_module___body_"..i)
+   if capture and capture.more_end_tags then
+      DeleteTrigger("tag_captures_module___more_"..i)
+   end
    DeleteTrigger("tag_captures_module___end_"..i)
    DeleteTrigger("tag_captures_module___immortal_start_"..i)
    DeleteTrigger("tag_captures_module___immortal_end_"..i)
@@ -161,7 +191,8 @@ function command(
    send_via_execute,
    manual_tags,
    timeout_callback,
-   timeout_duration
+   timeout_duration,
+   end_tag_count
 )
 
 
@@ -203,7 +234,8 @@ function command(
       ["callback"] = callback_function,
       ["end_tag"] = echo_prefix..capture_end_tag,
       ["tags_are_regexp"] = tags_are_regexp,
-      ["timeout_callback"] = timeout_callback
+      ["timeout_callback"] = timeout_callback,
+      ["end_tag_count"] = tonumber(end_tag_count) or 1
    }
 
    -- start trigger
