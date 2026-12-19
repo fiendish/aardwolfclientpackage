@@ -9,6 +9,7 @@ init(options) receives:
    config                   -- saved display configuration
    continent_data           -- continent room, terrain and area callbacks
    get_room(uid, traversal_only) -- copied room data; true skips display preparation
+   room_tooltip(uid, room)   -- format a display room for the map hotspot
    get_continent_room_overlays(room) -- PK and note flags from raw continent data
    prefetch_rooms(uids)      -- load at most ROOM_PREFETCH_BATCH_SIZE raw records
    activate_target(flags, target) -- handle travel; return a UID for a context menu
@@ -19,8 +20,8 @@ init(options) receives:
    running, hidden          -- initial travel flag and saved visibility
 
 Room display records contain name, exits, area, canonical area_id, continent,
-hovermessage, bordercolour, borderpen, borderpenwidth, fillcolour, fillbrush and
-texture. The plugin retains ownership of the raw records.
+bordercolour, borderpen, borderpenwidth, fillcolour, fillbrush and texture.
+The plugin owns the raw records.
 --]]
 
 module(..., package.seeall)
@@ -33,7 +34,6 @@ require "gauge"
 local window_fonts = require "window_fonts"
 continent_maps = require "mapper_continents"
 local new_continent_maps = continent_maps.new
-dofile(GetInfo(60) .. "aardwolf_colors.lua")
 
 styles = {}
 
@@ -274,7 +274,7 @@ local function ensure_control_hotspot(id, left, top, right, bottom, mouseup, too
    }
 end
 
-local function add_room_target(view, rows, id, uid, x, y, tooltip, room_index)
+local function add_room_target(view, rows, id, uid, x, y, room_index)
    local row = math.floor((y - view.origin_y) / view.pitch + 0.5)
    local targets = rows[row]
    if not targets then
@@ -284,7 +284,6 @@ local function add_room_target(view, rows, id, uid, x, y, tooltip, room_index)
    targets[#targets + 1] = {
       id = tostring(id),
       uid = uid,
-      tooltip = tooltip,
       room_index = room_index,
       left = math.floor(x - view.half),
       top = math.floor(y - view.half),
@@ -491,11 +490,9 @@ local function load_room(uid, traversal_only)
 
    local def_t0 = detailed_timing and utils.timer()
    room.name = room.name or string.format("Room %s", uid)
-   room.name = strip_colours(room.name) -- no colour codes for now
    room.exits = room.exits or {}
    room.area = room.area or "<No area>"
    if prepare_display then
-      room.hovermessage = room.hovermessage or "<Unexplored room>"
       room.bordercolour = room.bordercolour or styles.ROOM_COLOUR.colour
       room.borderpen = room.borderpen or 0 -- solid
       room.borderpenwidth = room.borderpenwidth or 1
@@ -535,6 +532,14 @@ local function get_display_room(uid)
    local room = display_room_cache[uid]
    if room and not room.mapper_needs_display then return room end
    return load_room(uid)
+end
+
+local function get_room_tooltip(uid, room)
+   room = room or get_display_room(uid)
+   if not room.hovermessage then
+      room.hovermessage = room.unknown and "<Unexplored room>" or callbacks.room_tooltip(uid, room)
+   end
+   return room.hovermessage
 end
 
 local function make_number_checker(title, min, max)
@@ -1106,7 +1111,7 @@ local function draw_room(uid, x, y)
       hotspot_start_time = utils.timer()
    end
 
-   add_room_target(job.room_view, job.room_view.rooms, uid, uid, x, y, room.hovermessage, #job.room_ends + 1)
+   add_room_target(job.room_view, job.room_view.rooms, uid, uid, x, y, #job.room_ends + 1)
 
    if detailed_timing and hotspot_start_time then
       frame_metrics.total_hotspot_time = frame_metrics.total_hotspot_time + (utils.timer() - hotspot_start_time)
@@ -1131,9 +1136,8 @@ local function build_area_exit_targets(job)
    local exits = {}
    for index, exit in ipairs(job.area_exits) do
       if exit.visible then
-         local room = get_display_room(exit.uid)
-         add_room_target(job.room_view, exits, "zz_area_exit:" .. index .. ":" .. exit.uid, exit.uid, exit.room_x, exit.room_y,
-            room.hovermessage, 0)
+         add_room_target(job.room_view, exits, "zz_area_exit:" .. index .. ":" .. exit.uid, exit.uid,
+            exit.room_x, exit.room_y, 0)
       end
    end
    return exits
@@ -1149,14 +1153,14 @@ drawing.continent_cell_target = function(cell, view)
       if #entries == 1 then
          uid = entries[1]
          local room = get_display_room(uid)
-         tooltip = room.hovermessage
+         tooltip = get_room_tooltip(uid, room)
          if room.unknown then
             tooltip = room.name .. "\n" .. tooltip
          end
       else
          local names = {}
          for i, entry in ipairs(entries) do
-            names[i] = tostring(entry) .. ": " .. strip_colours(get_display_room(entry).name)
+            names[i] = tostring(entry) .. ": " .. get_display_room(entry).name
          end
          tooltip = table.concat(names, "\n")
       end
@@ -1167,7 +1171,7 @@ drawing.continent_cell_target = function(cell, view)
    elseif cell.uid or cell.unexplored_uid then
       local cell_uid = cell.uid or cell.unexplored_uid
       local room = get_display_room(cell_uid)
-      uid, id, tooltip = cell_uid, tostring(cell_uid), room.hovermessage
+      uid, id, tooltip = cell_uid, tostring(cell_uid), get_room_tooltip(cell_uid, room)
       if cell.unexplored_uid then
          tooltip = room.name .. "\n" .. tooltip
       end
@@ -1389,7 +1393,6 @@ drawing.same_map_target = function(a, b)
       return a == b
    end
    return a.id == b.id and a.left == b.left and a.top == b.top and a.right == b.right and a.bottom == b.bottom
-             and a.tooltip == b.tooltip
 end
 
 drawing.refresh_map_region = function(repaint)
@@ -1400,12 +1403,17 @@ drawing.refresh_map_region = function(repaint)
    local target = not region.outside and drawing.travel_target(WindowInfo(win, 14), WindowInfo(win, 15)) or nil
    local width, height = config.WINDOW.width, config.WINDOW.height
    local id = "zzz_zoom"
+   -- Continent targets can have custom text. Rooms and exits share the room cache.
+   local tooltip = target and (target.tooltip or get_room_tooltip(target.uid)) or pan_tooltip_text
    local present = WindowHotspotInfo(win, id, 1) ~= nil
    if present and region.width == width and region.height == height and drawing.same_map_target(region.target, target) then
+      if region.tooltip ~= tooltip then
+         WindowHotspotTooltip(win, id, tooltip)
+         region.target, region.tooltip = target, tooltip
+      end
       drawing.highlight_target(target, repaint)
       return
    end
-   local tooltip = target and target.tooltip or pan_tooltip_text
    local cursor = target and miniwin.cursor_plus or miniwin.cursor_hand
    -- Replacing the same ID resets native hover state and the tooltip timer.
    -- Keep one hotspot for all room selection, background panning and zoom.
@@ -1592,6 +1600,24 @@ function invalidate_room(uid)
    end
 end
 
+function update_room_flags(uid, source)
+   local room = display_room_cache[uid]
+   if not room then return end
+
+   room.ignore_exits_mismatch = source.ignore_exits_mismatch
+   if room.norecall == source.norecall and room.noportal == source.noportal then return end
+
+   room.norecall, room.noportal = source.norecall, source.noportal
+   if not room.hovermessage then return end
+
+   room.hovermessage = nil
+   local region = drawing.map_region
+   if not region.outside and region.target and region.target.uid == uid then
+      region.tooltip = get_room_tooltip(uid, room)
+      WindowHotspotTooltip(win, region.id, region.tooltip)
+   end
+end
+
 local function next_title_color()
    if not config.BLINK_PK_TITLE then return "@R" end
    next_blink_color = next_blink_color % #blink_cycle + 1
@@ -1636,6 +1662,8 @@ local function fit_room_name(room_name)
       truncated_room_name = truncated_room_name .. "..."
    end
 
+   -- The title bar interprets colour codes. Room names are already plain text.
+   truncated_room_name = truncated_room_name:gsub("@", "@@")
    room_title_cache = {
       room_name = room_name,
       width = config.WINDOW.width,
@@ -1963,8 +1991,6 @@ local function draw_map(request)
       if setup_t0 then
          frame_metrics.total_window_setup_time = utils.timer() - setup_t0
       end
-
-      drawing.refresh_map_region()
 
       drawn_min_x, drawn_min_y, drawn_max_x, drawn_max_y = nil, nil, nil, nil
 
@@ -2464,6 +2490,7 @@ function init(options)
    show_on_redraw = options.hidden ~= true
    callbacks.activate_target = options.activate_target
    callbacks.get_room = options.get_room
+   callbacks.room_tooltip = options.room_tooltip
    callbacks.get_continent_room_overlays = options.get_continent_room_overlays
    callbacks.prefetch_rooms = options.prefetch_rooms
    assert(type(callbacks.prefetch_rooms) == "function", "Invalid 'prefetch_rooms' callback.")
