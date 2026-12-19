@@ -758,6 +758,7 @@ StopEvaluatingTriggers()
    expand_variables="y"
 >
 <send>
+travel.route = nil
 travel.running = false
 set_mapper_running(false)
 if travel.sent_busy then
@@ -792,42 +793,42 @@ end
 <trigger
    enabled="y"
    match="The door is locked."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
 <trigger
    enabled="y"
    match="You are regaining balance and are unable to move."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
 <trigger
    enabled="y"
    match="You fumble about drunkenly."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
 <trigger
    enabled="y"
    match="You must be standing first."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
 <trigger
    enabled="y"
    match="You need to use a boat, fly, or swim underwater to go there."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
 <trigger
    enabled="y"
    match="You can't * while sitting."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
@@ -835,21 +836,21 @@ end
    enabled="y"
    regexp="y"
    match="^You dream about "
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
 <trigger
    enabled="y"
    match="There is no exit in that direction."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
 <trigger
    enabled="y"
    match="Alas, you cannot go that way."
-   script="cancel_speedwalk"
+   script="stop_failed_run"
    sequence="100"
 ></trigger>
 
@@ -998,6 +999,7 @@ max_retries = 10
 sleep_duration = 1
 -- Raw map data stays separate from the renderer's prepared room cache.
 local room_cache, area_records, terrain_names_by_id, missing_room_ids = {}, {}, {}, {}
+local database_generation = 0
 local player_level, player_tier = 0, 0
 BASE_CEXIT_DELAY = 2
 
@@ -1429,7 +1431,8 @@ local function copy_room_with_exits(room, exits, exit_areas)
    return result
 end
 
-local function refresh_continent_room(uid)
+local function refresh_room_connections(uid)
+   mapper.invalidate_room(uid)
    local continents = mapper.continents
    local position = continents and continents.positions[uid]
    if not position then return end
@@ -1467,58 +1470,63 @@ function map_delete_exits_for_many_rooms (...)
          v.exits = {}
          v.exit_locks = {}
       end
-      if changed then refresh_continent_room(k) end
+      if changed then refresh_room_connections(k) end
    end
 
    mapper.draw (current_room_uid)
    print("Purged all exits for rooms: "..rooms_string)
 end
 
-function map_cexits_delete (name, line, wildcards)
-   if not current_room_uid then
-      Note("EXIT DELETE ERROR: The mapper doesn't know where you are. Type 'LOOK' and try again.")
+local function get_room_for_edit(uid)
+   if not uid then
+      print("No room received from the mud yet. Try using the 'LOOK' command first.")
       return
    end
+   local room = get_room_record(uid)
+   if not room then
+      print("Room "..uid.." is missing from the current database. Type 'LOOK' and try again.")
+   end
+   return room
+end
+
+function map_cexits_delete (name, line, wildcards)
+   local room = get_room_for_edit(current_room_uid)
+   if not room then return end
    local query = string.format("delete from exits where fromuid=%s and dir not in ('n','s','e','w','d','u');", fixsql(current_room_uid))
    dbCheckExecute(query,true)
    local changed = false
-   for k,v in pairs(room_cache[current_room_uid].exits) do
+   for k,v in pairs(room.exits) do
       if not directions[k] then
          changed = true
-         local dest = room_cache[current_room_uid].exits[k]
-         if not room_cache[dest] then
-            load_room_from_database(dest)
-         end
-         print("Found custom exit \""..k.."\" to room "..dest.." \""..room_cache[dest].name.."\"")
-         room_cache[current_room_uid].exits[k] = nil
-         room_cache[current_room_uid].exit_locks[k] = nil
+         local dest = get_room_record(v)
+         print("Found custom exit \""..k.."\" to room "..v.." \""..dest.name.."\"")
+         room.exits[k] = nil
+         room.exit_locks[k] = nil
       end
    end
-   if changed then refresh_continent_room(current_room_uid) end
+   if changed then refresh_room_connections(current_room_uid) end
    mapper.draw (current_room_uid)
    print("Removed custom exits from the current room.")
 end
 
 function map_exit_delete_to (name, line, wildcards)
-   if not current_room_uid then
-      Note("EXIT DELETE ERROR: The mapper doesn't know where you are. Type 'LOOK' and try again.")
-      return
-   end
+   local room = get_room_for_edit(current_room_uid)
+   if not room then return end
    local query = string.format("delete from exits where fromuid=%s and touid=%s;", fixsql(current_room_uid), fixsql(wildcards[1]))
    dbCheckExecute(query,true)
    local found = false
-   for k,v in pairs(room_cache[current_room_uid].exits) do
+   for k,v in pairs(room.exits) do
       if v == wildcards[1] then
          print("Deleted exit \""..k.."\" to room "..v)
-         room_cache[current_room_uid].exits[k] = nil
-         room_cache[current_room_uid].exit_locks[k] = nil
+         room.exits[k] = nil
+         room.exit_locks[k] = nil
          found = true
       end
    end
    if not found then
       print("No exits between here and "..wildcards[1].." were found.")
    else
-      refresh_continent_room(current_room_uid)
+      refresh_room_connections(current_room_uid)
       mapper.draw (current_room_uid)
    end
 end
@@ -1528,18 +1536,16 @@ function map_exit_delete_from (name, line, wildcards)
       Note("EXIT DELETE ERROR: The mapper doesn't know where you are. Type 'LOOK' and try again.")
       return
    end
+   local room = get_room_record(wildcards[1])
    local query = string.format("delete from exits where fromuid=%s and touid=%s;", fixsql(wildcards[1]), fixsql(current_room_uid))
    dbCheckExecute(query,true)
-   if not room_cache[wildcards[1]] then
-      load_room_from_database(wildcards[1])
-   end
    local found = false
-   if room_cache[wildcards[1]] then
-      for k,v in pairs(room_cache[wildcards[1]].exits) do
+   if room then
+      for k,v in pairs(room.exits) do
          if v == current_room_uid then
             print("Deleted exit \""..k.."\" from room "..wildcards[1])
-            room_cache[wildcards[1]].exits[k] = nil
-            room_cache[wildcards[1]].exit_locks[k] = nil
+            room.exits[k] = nil
+            room.exit_locks[k] = nil
             found = true
          end
       end
@@ -1547,7 +1553,7 @@ function map_exit_delete_from (name, line, wildcards)
    if not found then
       print("No exits between "..wildcards[1].." and here were found.")
    else
-      refresh_continent_room(wildcards[1])
+      refresh_room_connections(wildcards[1])
       mapper.draw (current_room_uid)
    end
 end
@@ -1574,7 +1580,7 @@ function map_cexits_purge (name, line, wildcards)
                v.exit_locks[l] = nil
             end
          end
-         if changed then refresh_continent_room(k) end
+         if changed then refresh_room_connections(k) end
       end
    end
    mapper.draw (current_room_uid)
@@ -1882,7 +1888,7 @@ function map_portal (name, line, wildcards)
       return
    end
 
-   if not load_room_from_database(destination) then
+   if not get_room_record(destination) then
       print("PORTAL ["..wildcards[1].."] FAILED: Room "..destination.." is unknown.")
       return
    end
@@ -2384,12 +2390,6 @@ function start_speedwalk (path)
 end
 
 
-function cancel_speedwalk ()
-   assert(wait.make(stop_run_and_wait))
-   SetStatus ("Ready")
-end
-
-
 local function activate_map_target(flags, target)
    if target.entrance_approaches and bit.band(flags, miniwin.hotspot_got_rh_mouse) == 0
          and bit.band(flags, miniwin.hotspot_got_control) == 0 then
@@ -2447,24 +2447,87 @@ function set_mapper_running(run)
    mapper.set_running(travel.active)
 end
 
+-- A server stop cannot cancel a local wait for an echo or a timer.
+local function cancel_route()
+   local route = travel.route
+   if route then
+      travel.route = nil
+      route.failed = true
+      if route.thread then
+         wait.cancel(route.thread)
+         route.thread = nil
+      end
+   end
+end
+
+local function clear_pending_travel()
+   cancel_route()
+   travel.stop_waiter, travel.flag_waiter = nil, nil
+   if pending_room_flag then
+      pending_room_flag, flag_check_room_uid = nil, nil
+      EnableTrigger("blindness_watch", false)
+      EnableTrigger("blindness_watch_continued", false)
+   end
+end
+
 -- Keep one stop in flight. Each new request replaces the waiting action.
-function stop_run_and_wait()
-   if not (travel.stop_waiter or travel.running or travel.active) then return end
+local function wait_for_stop()
    local thread = assert(coroutine.running(), "Must be in coroutine")
    if not travel.stop_waiter then
       check(SendNoEcho("stop"))
+      cancel_route()
    end
    travel.stop_waiter = thread
    coroutine.yield()
 end
 
+function cancel_speedwalk ()
+   if pending_room_flag and not travel.stop_waiter then clear_pending_travel() end
+   if travel.stop_waiter or travel.active then
+      assert(wait.make(wait_for_stop))
+   end
+   SetStatus ("Ready")
+end
+
+-- Ignore late errors from the old run, but stop a new manual run during aflags.
+function stop_failed_run()
+   if not travel.stop_waiter and travel.active then
+      cancel_speedwalk()
+   end
+end
+
+function stop_run_and_wait()
+   if travel.flag_waiter then
+      travel.flag_waiter = assert(coroutine.running(), "Must be in coroutine")
+      coroutine.yield()
+   end
+   -- A manual run can start while a replacement waits for aflags.
+   while travel.stop_waiter or travel.active do
+      wait_for_stop()
+   end
+end
+
+local function resume_travel(thread)
+   if not thread then return end
+   local ok, err = coroutine.resume(thread)
+   if not ok then error(err, 0) end
+end
+
 -- The trigger callback runs after its send script clears the old run state.
 function resume_stopped_run()
    local thread = travel.stop_waiter
+   if not thread then
+      -- A subsequent stop can cancel the queued aflags command.
+      clear_pending_travel()
+      return
+   end
    travel.stop_waiter = nil
-   if thread then
-      local ok, err = coroutine.resume(thread)
-      if not ok then error(err, 0) end
+   if pending_room_flag then
+      -- Plan the replacement only after the room flags are known.
+      request_blindness_flags()
+      travel.flag_waiter = thread
+   else
+      resume_travel(thread)
    end
 end
 
@@ -2477,6 +2540,8 @@ function ExecuteWithWaits(cexit_command)
       local protected, started, failure = pcall(wait.make, work)
       if not protected or not started then
          if not protected then failure = started end
+         if travel.route == result then travel.route = nil end
+         result.thread = nil
          result.failed = true
          error(failure, 0)
       end
@@ -2494,17 +2559,21 @@ function ExecuteWithWaits(cexit_command)
       end
       local wait_time = tonumber(string.match(string.sub(command, strbegin, strend), "wait%((%d*.?%d+)%)"))
       check(SendNoEcho(travel.echo_command.." {mapper_wait}wait("..wait_time..")"))
-      line, wildcards = wait.regexp("^"..GetVariable("echo_prefix").."\\{mapper_wait\\}wait\\(([0-9]*\\.?[0-9]+)\\)", nil, trigger_flag.OmitFromOutput)
+      result.thread = coroutine.running()
+      wait.regexp("^"..GetVariable("echo_prefix").."\\{mapper_wait\\}wait\\(([0-9]*\\.?[0-9]+)\\)", nil, trigger_flag.OmitFromOutput)
       start_phase(function()
          Note("CEXIT WAIT: waiting for "..wait_time.." seconds before continuing.")
          BufferedRepaint()
+         result.thread = coroutine.running()
          wait.time(wait_time)
+         result.thread = nil
          start_phase(function() send_commands(string.sub(command, strend + 1)) end)
       end)
    end
 
    start_phase(function()
       stop_run_and_wait()
+      travel.route = result
       travel.running = true
       set_mapper_running(true)
       if player_level < 202 then
@@ -2541,10 +2610,17 @@ function custom_exit (name, line, wildcards)
       return
    end
 
+   -- A confirmation can outlive the run and even a switch away and back.
+   local generation = database_generation
    wait.make (function()
       stop_run_and_wait()
+      if generation ~= database_generation then
+         world.Note("CEXIT FAILED: The map database changed.")
+         return
+      end
       cexit_start = current_room_uid
       local cexit_delay = travel.cexit_delay or BASE_CEXIT_DELAY
+      travel.cexit_delay = nil
       local added_waits = 0
       for wait_secs in string.gmatch(cexit_command, "wait%((%d*.?%d+)%)") do
          added_waits = added_waits + tonumber(wait_secs)
@@ -2554,22 +2630,27 @@ function custom_exit (name, line, wildcards)
       local result = ExecuteWithWaits(cexit_command)
 
       wait.time(cexit_delay+added_waits)
-      travel.cexit_delay = nil
       if result.failed then return end
+      if generation ~= database_generation then
+         world.Note("CEXIT FAILED: The map database changed.")
+         return
+      end
       local cexit_dest = current_room_uid
       if cexit_dest then
          if cexit_dest == "-1" then
             world.Note ("CEXIT FAILED: You cannot link custom exits to unmappable rooms.")
          elseif cexit_dest ~= cexit_start then
+            local room = get_room_for_edit(cexit_start)
+            if not room then return end
             world.Note (string.format("Custom Exit CONFIRMED: %s (%s) -> %s", cexit_start, cexit_command, cexit_dest))
             dbCheckExecute(string.format ("INSERT OR REPLACE INTO exits (dir, fromuid, touid) VALUES (%s, %s, %s);",
                fixsql  (cexit_command),  -- direction (eg. "n")
                fixsql  (cexit_start),  -- from current room
                fixsql  (cexit_dest) -- destination room
             ),true)
-            room_cache[cexit_start].exits[cexit_command] = cexit_dest
-            room_cache[cexit_start].exit_locks[cexit_command] = "0"
-            refresh_continent_room(cexit_start)
+            room.exits[cexit_command] = cexit_dest
+            room.exit_locks[cexit_command] = "0"
+            refresh_room_connections(cexit_start)
             mapper.draw (current_room_uid)
          else
             world.Note (string.format("CEXIT FAILED: Custom Exit %s leads back here!", cexit_command))
@@ -2595,7 +2676,7 @@ function custom_fullexit (name, line, wildcards)
       return
    end
 
-   if not load_room_from_database(cexit_start) then
+   if not get_room_record(cexit_start) then
       print("CEXIT FAILED: Room "..cexit_start.." is unknown.")
       return
    end
@@ -2606,7 +2687,7 @@ function custom_fullexit (name, line, wildcards)
       return
    end
 
-   if not load_room_from_database(cexit_dest) then
+   if not get_room_record(cexit_dest) then
       print("CEXIT FAILED: Room "..cexit_dest.." is unknown.")
       return
    end
@@ -2630,7 +2711,7 @@ function custom_fullexit (name, line, wildcards)
       ),true)
       room_cache[cexit_start].exits[cexit_command] = cexit_dest
       room_cache[cexit_start].exit_locks[cexit_command] = cexit_level
-      refresh_continent_room(cexit_start)
+      refresh_room_connections(cexit_start)
       mapper.draw (current_room_uid)
    else
       print(string.format("CEXIT FAILED: Start room and destination room should be different."))
@@ -2686,20 +2767,13 @@ function map_area (name, line, wildcards)
       return
    end
 
-   local cached_room = room_cache [uid]
-
-   -- not cached - see if in database
-   if not cached_room then
-      cached_room = load_room_from_database (uid)
-      room_cache [uid] = cached_room -- cache for later
-   end -- not in cache
-
+   local cached_room = get_room_record(uid)
    if not cached_room then
       print("AREA ERROR: The area has not been initialized yet. Please try again in a second.")
       return
    end
 
-   local area = room_cache[uid].area
+   local area = cached_room.area
 
    local key = Trim(wildcards[1])
    local name = "%"..key.."%"
@@ -2850,14 +2924,11 @@ function printpath(src, dest)
       return
    end
 
-   room_cache[src] = load_room_from_database(src)
-   room_cache[dest] = load_room_from_database(dest)
-
-   if room_cache[src] == nil then
+   if not get_room_record(src) then
       mapper.mapprint (string.format ("Room %s not known.", src))
       return
    end
-   if room_cache[dest] == nil then
+   if not get_room_record(dest) then
       mapper.mapprint (string.format ("Room %s not known.", dest))
       return
    end
@@ -2999,23 +3070,21 @@ end
 
 -- original findpath function idea contributed by Spartacus
 function findpath(src, dst, noportals, norecalls, continent_entry)
-   if not room_cache[src] then
-      room_cache[src] = load_room_from_database(src)
-   end
-   if not room_cache[src] then
+   local source_room = get_room_record(src)
+   if not source_room then
       return
    end
 
    local walk_one = nil
-   for dir,touid in pairs(room_cache[src].exits) do
-      if tostring(touid) == tostring(dst) and tonumber(room_cache[src].exit_locks[dir]) <= player_level
+   for dir,touid in pairs(source_room.exits) do
+      if tostring(touid) == tostring(dst) and tonumber(source_room.exit_locks[dir]) <= player_level
             and (not continent_entry or is_continent_entry(src, dir))
             and (walk_one == nil or #dir > #walk_one) then
          walk_one = dir -- if one room away, walk there (don't portal), but prefer a cexit
       end
    end
    if walk_one ~= nil then
-      local path = {{dir=walk_one, uid=room_cache[src].exits[walk_one]}}
+      local path = {{dir=walk_one, uid=source_room.exits[walk_one]}}
       BroadcastPlugin(502, "found_paths = "..string.gsub(serialize.save_simple(path),"%s+"," "))
       return path, 1
    end
@@ -3105,14 +3174,14 @@ function findpath(src, dst, noportals, norecalls, continent_entry)
    -- set ftd to the first from,to,dir set where from was either our start room or * or **
    ftd = room_sets[found_depth][f]
 
-   if (f == "*" and room_cache[src].noportal == 1) or (f == "**" and room_cache[src].norecall == 1) then
-      if room_cache[src].norecall ~= 1 and bounce_recall ~= nil
+   if (f == "*" and source_room.noportal == 1) or (f == "**" and source_room.norecall == 1) then
+      if source_room.norecall ~= 1 and bounce_recall ~= nil
             and (not continent_entry or bounce_recall.uid ~= dst) then
          table.insert(path, bounce_recall)
          if dst == bounce_recall.uid then
             return path, found_depth
          end
-      elseif room_cache[src].noportal ~= 1 and bounce_portal ~= nil
+      elseif source_room.noportal ~= 1 and bounce_portal ~= nil
             and (not continent_entry or bounce_portal.uid ~= dst) then
          table.insert(path, bounce_portal)
          if dst == bounce_portal.uid then
@@ -3147,7 +3216,7 @@ function findpath(src, dst, noportals, norecalls, continent_entry)
       next_room = ftd.touid
 -- this caching is probably not noticeably useful, so disable it for now
 --      if not rooms[ftd.touid] then -- if not in memory yet, get it
---         rooms[ftd.touid] = load_room_from_database (ftd.touid)
+--         rooms[ftd.touid] = get_room_record (ftd.touid)
 --      end
       table.insert(path, {dir=ftd.dir, uid=ftd.touid})
    end
@@ -3258,9 +3327,13 @@ function save_room_to_database (uid,room)
    return true
 end
 
+local function clear_exit_repair()
+   exit_source_uid, last_sent_direction, expected_destination_uid = nil, nil, nil
+end
+
 -- Moving through an exit with destination 0 reveals its destination room.
 function fix_up_exit ()
-   local room = room_cache [exit_source_uid]
+   local room = get_room_record(exit_source_uid)
 
    dbCheckExecute(string.format ("UPDATE exits SET touid = %s WHERE fromuid = %s AND dir = %s;",
         fixsql  (current_room_uid),     -- destination room
@@ -3272,9 +3345,8 @@ function fix_up_exit ()
 
    room.exits [last_sent_direction] = current_room_uid
 
-   refresh_continent_room(exit_source_uid)
-   last_sent_direction = nil
-   exit_source_uid = nil
+   refresh_room_connections(exit_source_uid)
+   clear_exit_repair()
 end
 
 function purgezone(zoneuid)
@@ -3304,6 +3376,9 @@ function purgezone(zoneuid)
             v.exit_locks[j] = nil
          end
       end
+   end
+   if purged_rooms[exit_source_uid] then
+      clear_exit_repair()
    end
    for k,v in pairs(room_cache) do
       if purged_rooms[k] or v.area == zoneuid then
@@ -3365,6 +3440,9 @@ function map_purgeroom (uid, new_area)
    dbCheckExecute(query,true)
    if mapper.continents then mapper.continents.remove_room(uid,new_area) end
 
+   if uid == exit_source_uid then
+      clear_exit_repair()
+   end
    room_cache[uid] = nil
    for k,v in pairs(room_cache) do
       for j,u in pairs(v.exits) do
@@ -3380,15 +3458,16 @@ end
 
 function map_clearcache()
    if mapper.continents then mapper.continents.invalidate_rooms() end
-   room_cache = {}
+   room_cache, missing_room_ids = {}, {}
    mapper.invalidate_room()
    mapper.mapprint ("Cleared local room cache.")
 end
 
-function load_room_from_database (uid)
-   local room
+function get_room_record (uid)
+   assert (uid, "No UID supplied to get_room_record")
    local u = tostring(uid)
-   assert (uid, "No UID supplied to load_room_from_database")
+   local room = room_cache[u]
+   if room then return room end
 
    -- if not in database, don't look again
    if missing_room_ids [u] then
@@ -3421,11 +3500,11 @@ function load_room_from_database (uid)
    end   -- finding room
 
    if room then
-      room_cache [u] = room
       for row in dbnrowsWRAPPER(string.format ("SELECT * FROM bookmarks WHERE uid = %s", fixsql (u))) do
-         room_cache [u].notes = row.notes
+         room.notes = row.notes
       end   -- finding room
 
+      room_cache[u] = room
       return room
    end
 
@@ -3681,19 +3760,66 @@ local function continent_terrain_colour(terrain)
    return r+g*256+b*65536
 end
 
+local function terrain_name(terrain)
+   local id = tonumber(terrain)
+   if id then return terrain_names_by_id[id] end
+   return terrain
+end
+
+local function room_tooltip(uid, room)
+   local environmentname = terrain_name(room.terrain)
+
+   local terrain = ""
+   if environmentname and environmentname ~= "" then
+      terrain = "\nTerrain: " .. capitalize (environmentname)
+   end
+
+   local info = ""
+   if room.info and room.info ~= "" then
+      info = "\nInfo: " .. capitalize (room.info)
+   end
+
+   local notes = ""
+   if room.notes and room.notes ~= "" then
+      notes = "\nNote: " .. room.notes
+   end
+
+   local flags = ""
+   if room.norecall == 1 then
+      flags = room.noportal == 1 and "\nFlags: norecall, noportal" or "\nFlags: norecall"
+   elseif room.noportal == 1 then
+      flags = "\nFlags: noportal"
+   end
+
+   local texits = {}
+   for dir in pairs (room.exits) do
+      table.insert (texits, dir)
+   end
+   table.sort (texits)
+
+   local area = room.area
+   local area_id = tonumber(area)
+   if area_id then
+      area = area_records[area_id].name
+   end -- convert to name
+
+   return string.format (
+      "%s\tExits: %s\nRoom: %s\nArea: %s%s%s%s%s",
+      room.name,
+      table.concat (texits, ", "),
+      uid,
+      area,
+      terrain,
+      info,
+      notes,
+      flags
+      )
+end
+
 function get_room (uid, traversal_only)
 
-   local cached_room = room_cache [uid]
-
-   -- not cached - see if in database
-   if not cached_room then
-      cached_room = load_room_from_database (uid)
-      room_cache [uid] = cached_room -- cache for later
-
-      if not cached_room then
-         return nil
-      end
-   end -- not in cache
+   local cached_room = get_room_record(uid)
+   if not cached_room then return nil end
 
    if traversal_only then
       local room = copy_room_with_exits(cached_room, cached_room.exits, cached_room.exit_areas)
@@ -3718,62 +3844,6 @@ function get_room (uid, traversal_only)
    if uid == current_room_uid then
       current_area_name = room.area
    end
-
-   local environmentname = room.terrain
-   if tonumber (environmentname) then
-      environmentname = terrain_names_by_id [tonumber (environmentname)]
-   end -- convert to name
-
-   local terrain = ""
-   if environmentname and environmentname ~= "" then
-      terrain = "\nTerrain: " .. capitalize (environmentname)
-   end
-
-   local info = ""
-   if room.info and room.info ~= "" then
-      info = "\nInfo: " .. capitalize (room.info)
-   end
-
-   local notes = ""
-   if room.notes and room.notes ~= "" then
-      notes = "\nNote: " .. room.notes
-   end
-
-   local flags = ""
-   if room.norecall == 1 then
-         flags = flags.."norecall "
-   end
-   if room.noportal == 1 then
-         flags = flags.."noportal"
-   end
-   if flags ~= "" then
-      flags = "\nFlags: "..string.gsub(flags," ",", ")
-   end
-
-   local texits = {}
-   for dir in pairs (room.exits) do
-      table.insert (texits, dir)
-   end
-   table.sort (texits)
-
-   local areaname = room.area
-   if tonumber (areaname) then
-      areaname = area_records [tonumber (areaname)].name
-   end -- convert to name
-
-   room.hovermessage = string.format (
-      "%s\tExits: %s\nRoom: %s\nArea: %s%s%s%s%s",
-      room.name,
-      table.concat (texits, ", "),
-      uid,
-      areaname,
-      terrain,
-      info,
-      notes,
-      flags
-      -- depth,
-      -- table.concat (path, ",")
-      )
 
    room.borderpen = 0 -- solid
    room.borderpenwidth = 1
@@ -3813,6 +3883,7 @@ function get_room (uid, traversal_only)
       end
    end
    -- use terrain colour
+   local environmentname = terrain_name(room.terrain)
    if environmentname and environmentname ~= "" and not special_room then
       if terrain_colours [environmentname] then
          room.fillcolour = colour_lookup [terrain_colours [environmentname]]
@@ -3846,13 +3917,16 @@ function delete_current_room_note()
 end
 
 function room_delete_note (uid, prev_notes)
+   local room = get_room_for_edit(uid)
+   if not room then return end
    dbCheckExecute(string.format(
       "DELETE FROM bookmarks WHERE uid = %s;",
       fixsql(uid)
    ),true)
    mapper.mapprint("Note for room", uid, "deleted. Was previously:", prev_notes)
-   room_cache[uid].notes = nil
-   if mapper.continents then mapper.continents.update_room_metadata(uid, room_cache[uid]) end
+   room.notes = nil
+   mapper.invalidate_room(uid)
+   if mapper.continents then mapper.continents.update_room_metadata(uid, room) end
    mapper.draw(current_room_uid)
 end
 
@@ -3871,10 +3945,7 @@ function room_cexits (uid)
       end
    end
 
-   local room = room_cache[uid]
-   if room == nil then
-      room = load_room_from_database(uid)
-   end
+   local room = get_room_record(uid)
 
    if room then
       local custom_exits = {}
@@ -3887,17 +3958,10 @@ function room_cexits (uid)
    end
 end
 
-function room_edit_note (room, uid, newnotes)
-
-   if uid == nil and current_room_uid ~= nil then
-      uid = current_room_uid
-      room = room_cache[current_room_uid]
-   end
-
-   if uid == nil then -- still nothing?
-      print("No room received from the mud yet. Try using the 'LOOK' command first.")
-      return
-   end
+function room_edit_note (_, uid, newnotes)
+   uid = uid or current_room_uid
+   local room = get_room_for_edit(uid)
+   if not room then return end
 
    local notes, found = room_find_notes(uid)
 
@@ -3907,10 +3971,10 @@ function room_edit_note (room, uid, newnotes)
       else
          newnotes = utils.inputbox ("Enter room comment (creates a note for this room)", room.name, notes)
       end
-   end
-
-   if not newnotes then
-      return
+      if not newnotes then return end
+      -- A room.info update can replace the cached room while the dialog is open.
+      room = get_room_for_edit(uid)
+      if not room then return end
    end
 
    if newnotes == "" then
@@ -3943,32 +4007,40 @@ function room_edit_note (room, uid, newnotes)
       mapper.mapprint ("Note added to room", uid, ":", newnotes)
    end
 
-   room_cache [uid].notes = newnotes
-   if mapper.continents then mapper.continents.update_room_metadata(uid, room_cache[uid]) end
+   room.notes = newnotes
+   mapper.invalidate_room(uid)
+   if mapper.continents then mapper.continents.update_room_metadata(uid, room) end
    mapper.draw (current_room_uid)
 
 end
 
-function room_delete_exit (room, uid, exit)
-   local chosen_exit = exit
+local function choose_exit(room, prompt, direction, destination)
+   if direction then return direction, destination or room.exits[direction] end
+   if not next(room.exits) then
+      utils.msgbox("There are no exits from this room.", "No exits!", "ok", "!", 1)
+      return
+   end
 
-   if chosen_exit == nil then
-      local available =  {}  -- end of available
+   -- Keep the destinations shown in the list. A room update can change them.
+   local choices, destinations = {}, {}
+   for dir, to in pairs(room.exits) do
+      choices[dir] = dir .. " --> " .. to
+      destinations[dir] = to
+   end
+   local selected = utils.listbox(prompt, "Exits ...", choices)
+   if selected then return selected, destinations[selected] end
+end
 
-      -- construct available exits list for display
-      for k,v in pairs (room.exits) do
-         available [k] = k .. " --> " .. room.exits [k]
-      end
+function room_delete_exit (room, uid, chosen_exit, destination)
+   chosen_exit, destination = choose_exit(room, "Choose exit to delete", chosen_exit, destination)
+   if not chosen_exit then return end
 
-      if next (available) == nil then
-         utils.msgbox ("There are no exits from this room.", "No exits!", "ok", "!", 1)
-         return
-      end -- not known
-
-      local chosen_exit = utils.listbox ("Choose exit to delete", "Exits ...", available )
-      if not chosen_exit then
-         return
-      end
+   -- The menu or list can stay open across a cache reload or a virtual area purge.
+   room = get_room_for_edit(uid)
+   if not room then return end
+   if not destination or room.exits[chosen_exit] ~= destination then
+      mapper.mapprint("Exit not deleted. The exit changed.")
+      return
    end
 
    dbCheckExecute(string.format ([[
@@ -3980,9 +4052,9 @@ function room_delete_exit (room, uid, exit)
    mapper.mapprint ("Deleted exit '"..chosen_exit.."' from room "..uid.." from database.")
 
    -- update in-memory table
-   room_cache[uid] = load_room_from_database(uid)
-
-   refresh_continent_room(uid)
+   room.exits[chosen_exit] = nil
+   room.exit_locks[chosen_exit] = nil
+   refresh_room_connections(uid)
 
    mapper.draw (current_room_uid)
 
@@ -3990,26 +4062,8 @@ end
 
 
 function room_change_exit (room, uid, exit)
-   local chosen_exit = exit
-
-   if chosen_exit == nil then
-      local available =  {}  -- end of available
-
-      -- construct available exits list for display
-      for k,v in pairs (room.exits) do
-         available [k] = k .. " --> " .. room.exits [k]
-      end
-
-      if next (available) == nil then
-         utils.msgbox ("There are no exits from this room.", "No exits!", "ok", "!", 1)
-         return
-      end -- not known
-
-      local chosen_exit = utils.listbox ("Choose exit to change destination of:", "Exits ...", available )
-      if not chosen_exit then
-         return
-      end
-   end
+   local chosen_exit = choose_exit(room, "Choose exit to change destination of:", exit)
+   if not chosen_exit then return end
 
    exit_destination = utils.inputbox ("Enter destination room identifier (number) for " .. chosen_exit, room.name, room.exits[chosen_exit])
 
@@ -4017,14 +4071,7 @@ function room_change_exit (room, uid, exit)
       return
    end -- cancelled
 
-   local dest_room = room_cache [exit_destination]
-
-   -- not cached - see if in database
-   if not dest_room then
-      dest_room = load_room_from_database (exit_destination)
-      room_cache [exit_destination] = dest_room -- cache for later
-   end -- not in cache
-
+   local dest_room = get_room_record(exit_destination)
    if not dest_room then
       utils.msgbox ("Room " .. exit_destination .. " does not exist.", "Room does not exist!", "ok", "!", 1)
       return
@@ -4043,7 +4090,7 @@ function room_change_exit (room, uid, exit)
 
       -- update in-memory table
       room_cache [uid].exits [chosen_exit] = exit_destination
-      refresh_continent_room(uid)
+      refresh_room_connections(uid)
       mapper.draw (current_room_uid)
    else
       mapper.mapprint ("Destination unchanged for exit '"..chosen_exit.."'.")
@@ -4078,49 +4125,34 @@ function room_change_cexit_command (room, uid, exit)
       room_cache[uid].exits[chosen_exit] = nil
       room_cache[uid].exit_locks[chosen_exit] = nil
 
-      refresh_continent_room(uid)
+      refresh_room_connections(uid)
 
       mapper.draw (current_room_uid)
    end
 end
 
-function room_lock_exit (room, uid, exit)
-   if uid == nil and current_room_uid ~= nil then
-      uid = current_room_uid
-      room = room_cache[uid]
-   end
+function room_lock_exit (_, uid, chosen_exit, destination)
+   uid = uid or current_room_uid
+   local room = get_room_for_edit(uid)
+   if not room then return end
 
-   if uid == nil then -- still nothing? abort!
-      print("No room received from the mud yet. Try using the 'LOOK' command first.")
-      return
-   end
+   chosen_exit, destination = choose_exit(room, "Choose exit to lock:", chosen_exit, destination)
+   if not chosen_exit then return end
 
-   -- construct available exits list for display
-   local available = {}
-   for k,v in pairs (room.exits) do
-      available [k] = k .. " --> " .. room.exits [k]
-   end
-
-   local chosen_exit = exit
-   if chosen_exit == nil then
-      if next (available) == nil then
-         utils.msgbox ("There are no exits from this room.", "No exits!", "ok", "!", 1)
-         return
-      end -- not known
-
-      chosen_exit = utils.listbox ("Choose exit to lock:", "Exits ...", available )
-      if not chosen_exit then
-         return
-      end -- cancelled
-   end
-
-   exit_level = tostring(tonumber(utils.inputbox ("Enter level lock for " .. chosen_exit, room.name, room.exit_locks[chosen_exit],nil,nil,{validate=positive_integer_check}))) -- use tonumber to strip off any ".0"
+   local exit_level = tostring(tonumber(utils.inputbox ("Enter level lock for " .. chosen_exit, room.name, room.exit_locks[chosen_exit],nil,nil,{validate=positive_integer_check}))) -- use tonumber to strip off any ".0"
 
    if exit_level == "nil" then
       return
    end -- cancelled
 
-   if exit_level ~= room_cache[uid].exit_locks[chosen_exit] then
+   room = get_room_for_edit(uid)
+   if not room then return end
+   if not destination or room.exits[chosen_exit] ~= destination then
+      mapper.mapprint("Level lock not saved. The exit changed.")
+      return
+   end
+
+   if exit_level ~= room.exit_locks[chosen_exit] then
       dbCheckExecute(string.format ([[
          UPDATE exits SET level = %s WHERE dir = %s AND fromuid = %s;
          ]],
@@ -4129,9 +4161,10 @@ function room_lock_exit (room, uid, exit)
          fixsql (uid) -- from current room
       ),true)
 
-      mapper.mapprint ("Set level lock on exit", available [chosen_exit], "from room", uid, "to be", exit_level, "in database.")
-      room_cache[uid].exit_locks[chosen_exit] = exit_level
-      if mapper.continents then mapper.continents.update_room_metadata(uid, room_cache[uid], chosen_exit) end
+      mapper.mapprint ("Set level lock on exit", chosen_exit .. " --> " .. destination, "from room", uid, "to be", exit_level, "in database.")
+      room.exit_locks[chosen_exit] = exit_level
+      mapper.invalidate_room(uid)
+      if mapper.continents then mapper.continents.update_room_metadata(uid, room, chosen_exit) end
    else
       mapper.mapprint ("Level lock unchanged for exit '"..chosen_exit.."'.")
    end
@@ -4147,14 +4180,7 @@ function room_click (uid, flags)
       return nil
    end
 
-   local room = room_cache [uid]
-
-   -- not cached - see if in database
-   if not room then
-      room = load_room_from_database (uid)
-      room_cache [uid] = room -- cache for later
-   end -- not in cache
-
+   local room = get_room_record(uid)
    if not room then
       return
    end
@@ -4171,7 +4197,7 @@ function room_click (uid, flags)
 
    table.insert(handlers, {name = ">Change Exit Level Lock", })
    for ex, lock in pairs(room.exit_locks) do
-      table.insert(handlers, { name = ex:gsub("|", "/").."  [ "..lock.." ]", func = room_lock_exit, param = ex})
+      table.insert(handlers, { name = ex:gsub("|", "/").."  [ "..lock.." ]", func = room_lock_exit, param = ex, destination = room.exits[ex]})
    end
    table.insert(handlers, { name = "<", })
 
@@ -4195,7 +4221,7 @@ function room_click (uid, flags)
    table.insert(handlers, { name = (room.ignore_exits_mismatch and "+" or "").."Ignore Exits Mismatch Here", func = ignore_mismatch_toggle, param = room.ignore_exits_mismatch})
    table.insert(handlers, { name = ">Delete Exit", })
    for ex, to in pairs(room.exits) do
-      table.insert(handlers, { name = ex:gsub("|", "/").." -> "..to, func = room_delete_exit, param = ex})
+      table.insert(handlers, { name = ex:gsub("|", "/").." -> "..to, func = room_delete_exit, param = ex, destination = to})
    end
    table.insert(handlers, { name = "<", })
 
@@ -4217,7 +4243,7 @@ function room_click (uid, flags)
    if choice ~= "" then
       local f = tf[tonumber(choice)]
       if f then
-         f.func(room, uid, f.param)
+         f.func(room, uid, f.param, f.destination)
       end
    end
 end
@@ -4748,6 +4774,7 @@ function OnPluginInstall ()
 
       },
       get_room = get_room,        -- get_room (uid) called to get room info
+      room_tooltip = room_tooltip,
       get_continent_room_overlays = get_continent_room_overlays,
       prefetch_rooms = load_rooms_from_database, -- cache discovered room IDs
       show_help = OnHelp,         -- to show help
@@ -4763,7 +4790,13 @@ function OnPluginInstall ()
    if timing_mode then mapper.set_timing(timing_mode) end
 
    -- open databases on disk
-   db_name = GetVariable("db_name") or sanitize_filename(WorldName())
+   local database = GetVariable("db_name") or sanitize_filename(WorldName())
+   if db_name and db_name ~= database then
+      database_generation = database_generation + 1
+      clear_exit_repair()
+      map_clearcache()
+   end
+   db_name = database
    SetVariable("db_name", db_name)
    worldPath = GetInfo(66)..db_name
    open_map_database(true) -- prepare statements after schema updates
@@ -5065,7 +5098,7 @@ end
 
 -- hide window on removal
 function OnPluginDisable ()
-   travel.stop_waiter = nil
+   clear_pending_travel()
    cancel_mapper_maintenance()
    SaveState()
    mapper.hide(window_hidden)
@@ -5114,12 +5147,18 @@ function compareTables(primary, secondary)
    return true
 end
 
+local function save_room_flag(uid, room, flag, value)
+   local number = type(value) == "boolean" and fixbool(value) or value
+   dbCheckExecute(string.format("UPDATE rooms SET %s = %d WHERE uid = %s;", flag, number, fixsql(uid)), true)
+   room[flag] = value
+   mapper.update_room_flags(uid, room)
+end
+
 function manual_norecall(room_id, norecall, warn_if_already_set)
-   local room = load_room_from_database(room_id)
+   local room = get_room_record(room_id)
    if room ~= nil then
       if room.norecall ~= norecall then
-         room.norecall = norecall
-         save_room_to_database(room_id, room)
+         save_room_flag(room_id, room, "norecall", norecall)
          Note("GMCP Mapper: No-recall flag "..(norecall == 1 and "set on" or "removed from").." room "..room_id..".")
       elseif warn_if_already_set then
          Note("GMCP Mapper: Room "..room_id.." already has that recall status.")
@@ -5130,11 +5169,10 @@ function manual_norecall(room_id, norecall, warn_if_already_set)
 end
 
 function manual_noportal(room_id, noportal, warn_if_already_set)
-   local room = load_room_from_database(room_id)
+   local room = get_room_record(room_id)
    if room ~= nil then
       if room.noportal ~= noportal then
-         room.noportal = noportal
-         save_room_to_database(room_id, room)
+         save_room_flag(room_id, room, "noportal", noportal)
          Note("GMCP Mapper: No-portal flag "..(noportal == 1 and "set on" or "removed from").." room "..room_id..".")
       elseif warn_if_already_set then
          Note("GMCP Mapper: Room "..room_id.." already has that portal status.")
@@ -5154,10 +5192,9 @@ function ignore_mismatch(room_id, ignore_exits_mismatch)
       room_id = current_room_uid
    end
    if room_id then
-      local room = load_room_from_database(room_id)
+      local room = get_room_record(room_id)
       if room ~= nil then
-         room.ignore_exits_mismatch = ignore_exits_mismatch
-         save_room_to_database(room_id, room)
+         save_room_flag(room_id, room, "ignore_exits_mismatch", ignore_exits_mismatch)
          Note("Ignore exits mismatch flag "..(ignore_exits_mismatch and "set on" or "removed from").." room "..room_id..".")
       else
          Note("IGNORE EXITS MISMATCH ERROR: Room "..room_id.." is not in the database.")
@@ -5168,44 +5205,37 @@ function ignore_mismatch(room_id, ignore_exits_mismatch)
 end
 
 function mark_prison_flag()
-   if (pending_room_flag ~= nil) and (flag_check_room_uid ~= nil) and (room_cache[flag_check_room_uid] ~= nil) then
-      if (current_room_uid == flag_check_room_uid) then
-         local room_uid_str = flag_check_room_uid
-         if room_uid_str:sub(1,5) == "nomap" then
-            room_uid_str = " "
-         else
-            room_uid_str = " ("..room_uid_str..") "
-         end
-         if (pending_room_flag == "noportal") and (room_cache[flag_check_room_uid].noportal ~= 1) then
-            Note('Marking room', room_uid_str, 'noportal.')
-            room_cache[flag_check_room_uid].noportal = 1
-         end
-         if (pending_room_flag == "norecall") and (room_cache[flag_check_room_uid].norecall ~= 1) then
-            Note('Marking room', room_uid_str, 'norecall.')
-            room_cache[flag_check_room_uid].norecall = 1
-         end
-         dbCheckExecute("BEGIN TRANSACTION;")
-         save_room_to_database(flag_check_room_uid, room_cache[flag_check_room_uid])
-         dbCheckExecute("COMMIT;")
-      else
-         print("You were moving too quickly (or moved while blind?) to safely flag your room as "..pending_room_flag..".")
-      end
-   end
+   local uid, flag = flag_check_room_uid, pending_room_flag
    pending_room_flag = nil
+   local room = room_cache[uid]
+   if not flag or not room then return end
+   if current_room_uid ~= uid then
+      print("You were moving too quickly (or moved while blind?) to safely flag your room as "..flag..".")
+   elseif room[flag] ~= 1 then
+      save_room_flag(uid, room, flag, 1)
+      local room_uid_str = uid:sub(1,5) == "nomap" and " " or " ("..uid..") "
+      Note("Marking room", room_uid_str, flag..".")
+   end
+end
+
+local function check_blindness(flag)
+   local room = room_cache[current_room_uid]
+   if not room or room[flag] == 1 then return end
+
+   -- A new run must cancel the old aflags check before we record this failure.
+   stop_failed_run()
+   if travel.flag_waiter then return end
+
+   pending_room_flag, flag_check_room_uid = flag, current_room_uid
+   if not travel.stop_waiter then request_blindness_flags() end
 end
 
 function norecall_room()
-   if (current_room_uid ~= nil) and (room_cache[current_room_uid] ~= nil) and (room_cache[current_room_uid].norecall ~= 1) then
-      pending_room_flag = "norecall"
-      check_blindness()
-   end
+   check_blindness("norecall")
 end
 
 function noportal_room()
-   if (current_room_uid ~= nil) and (room_cache[current_room_uid] ~= nil) and (room_cache[current_room_uid].noportal ~= 1) then
-      pending_room_flag = "noportal"
-      check_blindness()
-   end
+   check_blindness("noportal")
 end
 
 function record_blindness_flags(flags)
@@ -5219,25 +5249,33 @@ function finish_blindness_check(flags)
    if flags == "" then
       EnableTrigger("blindness_watch", false)
       EnableTrigger("blindness_watch_continued", false)
+      local thread = travel.flag_waiter
+      travel.flag_waiter = nil
       if not blinded then
          mark_prison_flag()
       else
+         pending_room_flag = nil
          print("It looks like you are blinded.")
          print("Norecall/noportal flags will not be added until you can see again.")
       end
+      resume_travel(thread)
    elseif string.find(flags,"blindness") ~= nil then
       blinded = true
    end
 end
 
-function check_blindness()
-   flag_check_room_uid = current_room_uid
+function request_blindness_flags()
    print("Checking for blindness flag before marking this room "..pending_room_flag.."...")
    -- A missing room reply must leave the flag check blocked.
    blinded = true
    Send_GMCP_Packet("request room")
    EnableTrigger("blindness_watch", true)
-   SendNoEcho("aflags")
+   local status = SendNoEcho("aflags")
+   if status ~= 0 then
+      pending_room_flag = nil
+      EnableTrigger("blindness_watch", false)
+      check(status)
+   end
 end
 
 function toggle_up_down()
@@ -5309,11 +5347,7 @@ function got_gmcp_room()
       Send_GMCP_Packet("request area")
    end
 
-   local room = room_cache [room_number]
-   -- not cached - see if in database
-   if not room then
-      room = load_room_from_database (room_number)
-   end -- not in cache
+   local room = get_room_record(room_number)
 
    local check_compact = ""
    if not compact_mode then check_compact = "\r\n" end
@@ -5399,11 +5433,10 @@ function got_gmcp_room()
       mapper.continents.observe(room_number,observed,coord)
       mapper.invalidate_room(room_number)
    end
-   mapper.draw(room_number)
-
    if expected_destination_uid == "0" and exit_source_uid then
       fix_up_exit ()
    end -- exit was wrong
+   mapper.draw(room_number)
 
    return
 end
@@ -5521,7 +5554,7 @@ function OnPluginBroadcast (msg, id, name, text)
       end
 
       if (text == "room.wrongdir") then
-         cancel_speedwalk()
+         stop_failed_run()
       end -- wrongdir
 
       if (text == "char.base") then
@@ -5662,7 +5695,7 @@ end
 
 
 function OnPluginDisconnect ()
-   travel.stop_waiter = nil
+   clear_pending_travel()
    travel.running = false
    set_mapper_running(false)
    mapper.cancel_draw()

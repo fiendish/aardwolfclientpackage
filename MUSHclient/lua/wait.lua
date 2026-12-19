@@ -37,6 +37,18 @@ module (..., package.seeall)
 -- ----------------------------------------------------------
 local threads = {}
 
+-- Cancel only the suspended coroutine's trigger and/or timer.
+function cancel (thread)
+  for id, waiting in pairs (threads) do
+    if waiting == thread then
+      threads [id] = nil
+      if IsTrigger (id) == 0 then check (DeleteTrigger (id)) end
+      if IsTimer (id) == 0 then check (DeleteTimer (id)) end
+      return
+    end
+  end
+end
+
 -- ----------------------------------------------------------
 -- wait.timer_resume: called by a timer to resume a thread
 -- ----------------------------------------------------------
