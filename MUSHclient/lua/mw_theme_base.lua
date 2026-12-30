@@ -13,8 +13,10 @@ Steps for use: (also see https://github.com/fiendish/aardwolfclientpackage/wiki/
 4) Four things make a miniwindow fit the theme: The border, the titlebar, the resize widget, and the general colors being used.
    The border, titlebar, resize widget, and 3D boxes all have special draw functions included below. The colors are defined in the theme files.
 4) Optional: Make your own themes (clone one of the files in lua/mw_themes and customize your colors).
-5) Optional: If your plugin wants to preserve state between theme changes (changing theme reloads the plugin),
-   you can detect whether the plugin is closing because of a theme change by looking at Theme.is_reloading.
+5) Themed windows handle OnPluginThemeChange and OnPluginRedraw automatically. Other plugins can implement
+   OnPluginThemeChange to apply a new theme and OnPluginRedraw to redraw after a layout restore.
+   Neither callback needs to return a value. Only a missing callback triggers a plugin reload.
+   The theme controller sets Theme.is_reloading before it reloads a plugin for a theme change.
 --]]
 require "aard_register_z_on_create"
 require "checkplugin"
@@ -375,88 +377,124 @@ Theme.STYLE_3D = "STYLE_3D"
 Theme.STYLE_FLAT = "STYLE_FLAT"
 Theme.STYLE_TRANSPARENT = "STYLE_TRANSPARENT"
 Theme.STYLE_TAB = "STYLE_TAB"
+Theme.BUTTON_SELECT_CLICK = "click"
+Theme.BUTTON_SELECT_TOGGLE = "toggle"
+Theme.BUTTON_SELECT_MULTITOGGLE = "multitoggle"
+Theme.ALIGN_LEFT = "left"
+Theme.ALIGN_CENTER = "center"
+Theme.ALIGN_RIGHT = "right"
+Theme.RESIZER_DEMI = 1
+Theme.RESIZER_FULL = 2
 
-function AddButton(win, button_id, font, left, top, text, utf8, x_padding, y_padding, tooltip, mousedown_callback, mouseup_callback, width, height, style)
-   local right, bottom
-   if type(win) == "table" then
-      win = win.id
+local function draw_text_button(button, depressed)
+   local win, _, left, top, width, height, style, text, font, utf8, x_padding, y_padding = unpack(button, 1, 12)
+   if style == Theme.STYLE_3D then
+      return Draw3DTextBox(win, font, left, top, text, utf8, depressed, x_padding, y_padding, width, height)
    end
+
+   local bgcolor, textcolor = CLICKABLE, CLICKABLE_TEXT
+   if depressed then
+      bgcolor, textcolor = CLICKABLE_TEXT, CLICKABLE
+   elseif style == Theme.STYLE_TRANSPARENT and bit.test(WindowInfo(win, 8), miniwin.create_transparent) then
+      bgcolor = PRIMARY_BODY
+   end
+   return DrawTextBox(win, font, left, top, text, utf8, true, bgcolor, textcolor, x_padding, y_padding, width, height)
+end
+
+events.on("WindowDelete", function(win, window_id)
+   if type(win) == "userdata" then
+      if win:GetWorldID() ~= GetWorldID() then return end
+      win = window_id
+   end
+   win = tostring(win)
+   for button_id, button in pairs(Theme.button_metrics) do
+      if tostring(button[1]) == win then
+         Theme.button_metrics[button_id] = nil
+         Theme.button_callbacks[button_id] = nil
+      end
+   end
+end)
+
+-- Toggle buttons change state independently on release. The mouse-up callback receives the active state.
+function AddButton(win, button_id, font, left, top, text, utf8, x_padding, y_padding, tooltip,
+      mousedown_callback, mouseup_callback, width, height, style, selection_mode)
+   if selection_mode == nil then selection_mode = Theme.BUTTON_SELECT_CLICK end
+   local mode = type(selection_mode) == "string" and selection_mode:lower()
+   assert(mode == Theme.BUTTON_SELECT_CLICK or mode == Theme.BUTTON_SELECT_TOGGLE,
+      "Unknown button selection mode: " .. tostring(selection_mode))
+   if type(win) == "table" then win = win.id end
    x_padding = x_padding or HORIZONTAL_BUTTON_PADDING or DYNAMIC_BUTTON_PADDING
    y_padding = y_padding or VERTICAL_BUTTON_PADDING or DYNAMIC_BUTTON_PADDING
-   Theme.button_metrics[button_id] = {win, button_id, left, top, width, height, style, text, font, utf8, x_padding, y_padding}
-   Theme.button_callbacks[button_id] = {mousedown_callback=mousedown_callback, mouseup_callback=mouseup_callback}
-   if (style == Theme.STYLE_3D) then
-      right, bottom = Draw3DTextBox(win, font, left, top, text, utf8, false, x_padding, y_padding, width, height)
-   else
-      local bgcolor = CLICKABLE
-      local textcolor = CLICKABLE_TEXT
-      if (style == Theme.STYLE_TRANSPARENT) and bit.test(WindowInfo(win, 8), miniwin.create_transparent) then
-         bgcolor = PRIMARY_BODY
-      end
-      right, bottom = DrawTextBox(win, font, left, top, text, utf8, true, bgcolor, textcolor, x_padding, y_padding, width, height)
+
+   local toggle = mode == Theme.BUTTON_SELECT_TOGGLE
+   local previous = Theme.button_metrics[button_id]
+   local same_toggle = toggle and previous and previous.toggle and previous[1] == win
+   local button = {
+      win, button_id, left, top, width, height, style, text, font, utf8, x_padding, y_padding,
+      toggle = toggle,
+      active = same_toggle and previous.active or false,
+      toggle_on_release = same_toggle and previous.toggle_on_release or nil,
+   }
+   local right, bottom = draw_text_button(button, button.active)
+   local status = WindowMoveHotspot(win, button_id, left, top, right, bottom)
+   if status == error_code.eHotspotNotInstalled then
+      status = WindowAddHotspot(win, button_id, left, top, right, bottom, nil, nil,
+         "Theme.TextButtonMouseDown", "Theme.TextButtonMouseCancel", "Theme.TextButtonMouseUp", tooltip, 1, 0)
    end
-   if WindowMoveHotspot(win, button_id, left, top, right, bottom) ~= 0 then
-      WindowAddHotspot(win, button_id, left, top, right, bottom, nil, nil, "Theme.TextButtonMouseDown", "Theme.TextButtonMouseCancel", "Theme.TextButtonMouseUp", tooltip, 1, 0)
-   end
+   if status ~= error_code.eOK then error(error_desc[status] or status) end
+   Theme.button_metrics[button_id] = button
+   Theme.button_callbacks[button_id] = {mousedown_callback = mousedown_callback, mouseup_callback = mouseup_callback}
    return right, bottom
 end
 
 function unpack_hotspot_metrics(hotspot_id)
-   local m = Theme.button_metrics[hotspot_id]
-   return m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12]
+   return unpack(Theme.button_metrics[hotspot_id], 1, 12)
 end
 
-function Add3DTextButton(win, button_id, font, left, top, text, utf8, x_padding, y_padding, tooltip, mousedown_callback, mouseup_callback, width, height)
-   return AddButton(win, button_id, font, left, top, text, utf8, x_padding, y_padding, tooltip, mousedown_callback, mouseup_callback, width, height, true)
+function Add3DTextButton(win, button_id, font, left, top, text, utf8, x_padding, y_padding, tooltip,
+      mousedown_callback, mouseup_callback, width, height, selection_mode)
+   return AddButton(win, button_id, font, left, top, text, utf8, x_padding, y_padding, tooltip,
+      mousedown_callback, mouseup_callback, width, height, Theme.STYLE_3D, selection_mode)
 end
 
 function TextButtonMouseDown(flags, hotspot_id)
-   local callbacks = Theme.button_callbacks[hotspot_id]
-   local win, button_id, left, top, width, height, style, text, font, utf8, x_padding, y_padding = unpack_hotspot_metrics(hotspot_id)
-   if callbacks.mousedown_callback then
-      if callbacks.mousedown_callback(flags, hotspot_id) then
-         return
-      end
+   local pressed = Theme.button_metrics[hotspot_id]
+   pressed.toggle_on_release = nil
+   local callback = Theme.button_callbacks[hotspot_id].mousedown_callback
+   if callback and callback(flags, hotspot_id) then return end
+
+   local button = Theme.button_metrics[hotspot_id]
+   -- Removing the hotspot cancels the press, even if the callback reuses its ID.
+   if not button or (button ~= pressed and WindowInfo(button[1], 20) ~= hotspot_id) then return end
+   if button.toggle and bit.band(flags, miniwin.hotspot_got_lh_mouse + miniwin.hotspot_got_rh_mouse) ~= 0 then
+      button.toggle_on_release = true
    end
-   if (style == Theme.STYLE_3D) then
-      Draw3DTextBox(win, font, left, top, text, utf8, true, x_padding, y_padding, width, height)
-   else
-      DrawTextBox(win, font, left, top, text, utf8, true, CLICKABLE_TEXT, CLICKABLE, x_padding, y_padding, width, height)
-   end
+   draw_text_button(button, true)
    BufferedRepaint()
 end
 
 function TextButtonMouseUp(flags, hotspot_id)
-   local callbacks = Theme.button_callbacks[hotspot_id]
-   local win, button_id, left, top, width, height, style, text, font, utf8, x_padding, y_padding = unpack_hotspot_metrics(hotspot_id)
-   if (style == Theme.STYLE_3D) then
-      Draw3DTextBox(win, font, left, top, text, utf8, false, x_padding, y_padding, width, height)
-   else
-      local bgcolor = CLICKABLE
-      local textcolor = CLICKABLE_TEXT
-      if (style == Theme.STYLE_TRANSPARENT) and bit.test(WindowInfo(win, 8), miniwin.create_transparent) then
-         bgcolor = PRIMARY_BODY
-      end
-      DrawTextBox(win, font, left, top, text, utf8, true, bgcolor, textcolor, x_padding, y_padding, width, height)
+   local button = Theme.button_metrics[hotspot_id]
+   if button.toggle_on_release then
+      button.active = not button.active
+      button.toggle_on_release = nil
    end
-   if callbacks.mouseup_callback then
-      callbacks.mouseup_callback(flags, hotspot_id)
+   draw_text_button(button, button.active)
+   local callback = Theme.button_callbacks[hotspot_id].mouseup_callback
+   if callback then
+      if button.toggle then
+         callback(flags, hotspot_id, button.active)
+      else
+         callback(flags, hotspot_id)
+      end
    end
    BufferedRepaint()
 end
 
 function TextButtonMouseCancel(flags, hotspot_id)
-   local win, button_id, left, top, width, height, style, text, font, utf8, x_padding, y_padding = unpack_hotspot_metrics(hotspot_id)
-   if (style == Theme.STYLE_3D) then
-      Draw3DTextBox(win, font, left, top, text, utf8, false, x_padding, y_padding, width, height)
-   else
-      local bgcolor = CLICKABLE
-      local textcolor = CLICKABLE_TEXT
-      if (style == Theme.STYLE_TRANSPARENT) and bit.test(WindowInfo(win, 8), miniwin.create_transparent) then
-         bgcolor = PRIMARY_BODY
-      end
-      DrawTextBox(win, font, left, top, text, utf8, true, bgcolor, textcolor, x_padding, y_padding, width, height)
-   end
+   local button = Theme.button_metrics[hotspot_id]
+   button.toggle_on_release = nil
+   draw_text_button(button, button.active)
    BufferedRepaint()
 end
 
@@ -514,8 +552,7 @@ local function wrap_resize_callback(path, kind)
       local win = resize_windows[hotspot_id]
       if not win then return current(flags, hotspot_id, ...) end
       if kind == "down" then
-         local x = WindowInfo(win, 10) + WindowInfo(win, 14)
-         local y = WindowInfo(win, 11) + WindowInfo(win, 15)
+         local x, y = window_snap.mouse_down_position(win)
          return call_at_resize_position(win, x, y, function(...)
             local results = pack(current(...))
             resize_drags[hotspot_id] = window_snap.begin_resize(win)
@@ -581,7 +618,7 @@ function DrawResizeTag(win, type, x1, y1)
 
    local m = 2
    local n = 2
-   if (type == 2) or (type == "full") then
+   if (type == Theme.RESIZER_FULL) or (type == "full") then
       Draw3DRect(win, x1, y1, x2, y2, false)
       while (x1+m < x2 and y1+n+1 < y2) do
          WindowLine(win, x1+m-1, y2-2, x2-1, y1+n-2, THREE_D_HIGHLIGHT, 0, 1)
@@ -610,7 +647,7 @@ function TextHeight(win, font)
    return WindowFontInfo(win, font, 1)
 end
 
--- title_alignment can be "left", "right", or "center" (the default)
+-- title_alignment can be Theme.ALIGN_LEFT, Theme.ALIGN_RIGHT, or Theme.ALIGN_CENTER (the default)
 function DressWindow(win, font, title, title_alignment, title_leftpadding, drag_cursor, drag_tooltip)
    local l, t, r, b = DrawBorder(win)
 
@@ -654,9 +691,9 @@ function DrawTitleBar(win, font, title, title_alignment, title_leftpadding, utf8
 
          title_leftpadding = title_leftpadding or 0
          local text_left = math.max(TITLE_PADDING + l + title_leftpadding, (WindowInfo(win, 3) - text_width) / 2)  -- default text align center
-         if title_alignment == "left" then
+         if title_alignment == Theme.ALIGN_LEFT then
             text_left = TITLE_PADDING + l + title_leftpadding
-         elseif title_alignment == "right" then
+         elseif title_alignment == Theme.ALIGN_RIGHT then
             text_left = WindowInfo(win, 3) - text_width - TITLE_PADDING
          end
          local text_right = WindowInfo(win, 3) - TITLE_PADDING

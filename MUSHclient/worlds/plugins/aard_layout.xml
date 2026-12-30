@@ -144,6 +144,7 @@ inputbar_rect = nil
 inputbar_logical_line_starts = {}
 inputbar_moving = false
 inputbar_detached_width = nil
+local inputbar_resized_left
 inputbar_resize_start_x = nil
 inputbar_resize_start_width = nil
 inputbar_resize_snap = nil
@@ -321,6 +322,9 @@ function InputBarOutputGeometryChanged()
    local width = tonumber(GetInfo(281)) or 0
    local changed = inputbar_output_height ~= nil and
       (height ~= inputbar_output_height or width ~= inputbar_output_width)
+   if width ~= inputbar_output_width then
+      inputbar_resized_left = nil
+   end
    inputbar_output_height = height
    inputbar_output_width = width
    return changed
@@ -351,7 +355,7 @@ function InputBarLoadFont()
          bold=font_weight >= 600,
          italic=font_italic,
          charset=font_charset,
-         pitch_and_family=miniwin.font_pitch_default,
+         pitch_and_family=miniwin.font_unicode_fallback or miniwin.font_pitch_default,
          reload_token=table.concat({GetInfo(214), GetInfo(215)}, ":")
       })
    if changed then
@@ -365,6 +369,7 @@ function InputBarUpdateWindowInfo(left, top)
    if not inputbar_window or not inputbar_window.windowinfo then
       return
    end
+   inputbar_resized_left = nil
    inputbar_window.windowinfo.window_left = left
    inputbar_window.windowinfo.window_top = top
    inputbar_window.windowinfo.window_mode = 0
@@ -446,8 +451,7 @@ function InputBarDrawResizeGrip()
    end
 end
 
-function InputBarDressWindow(window, ...)
-   ThemedWindowClass.dress_window(window, ...)
+function InputBarAfterDressing()
    -- Finish the text and grip before ThemedWindowClass:resize resumes repaint.
    if inputbar_active then
       InputBarUpdateResizeGrip()
@@ -458,7 +462,6 @@ end
 function InputBarTogglePasswordMask()
    inputbar_mask_passwords = not inputbar_mask_passwords
    InputBarDraw(true)
-   InputBarSaveSettings()
    check(SaveState())
 end
 
@@ -522,11 +525,11 @@ function InputBarEnsureWindow()
       default_top_position=top,
       default_width=width,
       default_height=height,
-      is_temporary=false,
+      is_closeable=false,
       resizeable=false,
       text_scrollable=false,
       text_selectable=false,
-      text_copyable=false,
+      add_copy_right_click_options=false,
       url_hyperlinks=false,
       autowrap=true,
       text_font_name=GetInfo(23),
@@ -535,10 +538,10 @@ function InputBarEnsureWindow()
       text_padding=0,
       defer_showing=true,
       body_is_transparent=false,
-      preprocess={
+      do_after_dressing=InputBarAfterDressing,
+      drag_area_handlers={
          mousedown=InputBarMouseDown,
          mouseup=InputBarMouseUp,
-         cancelmousedown=InputBarCancelMouseDown,
          dragmove=InputBarDragMove,
          dragrelease=InputBarDragRelease
       },
@@ -550,8 +553,14 @@ function InputBarEnsureWindow()
    })
    z_order.set(inputBar, "top")
    inputbar_rect = inputbar_window.textrect
-   inputbar_rect.utf8 = false
-   inputbar_window.dress_window = InputBarDressWindow
+   -- GetCommand uses the client code page, independent of the world encoding.
+   inputbar_rect.utf8 = GetInfo(299) == 65001
+
+   -- The drag and layout handlers save the detached position. The displayed
+   -- position can change temporarily to keep the bar inside the output area.
+   function inputbar_window:_save_position()
+      if inputbar_attached then movewindow.save_state(self.id) end
+   end
 
    inputbar_window.menu_table = {
       "Dock input bar to main output",
@@ -663,7 +672,7 @@ function InputBarPositionDetached()
    local height = InputBarCurrentHeight()
    -- Keep the user-selected position in movewindow state. WindowInfo 10 and 11
    -- can contain a temporary clamp while the available output area is smaller.
-   local left = inputbar_window.windowinfo.window_left
+   local left = inputbar_resized_left or inputbar_window.windowinfo.window_left
    local top = inputbar_window.windowinfo.window_top
    left = math.max(0, math.min(left, math.max(0, GetInfo(281) - width)))
    top = math.max(0, math.min(top, math.max(0, GetInfo(280) - height)))
@@ -1070,7 +1079,6 @@ function InputBarReset()
    inputbar_window.default_height = height
    inputbar_window:reset()
    InputBarUpdateWindowInfo(left, top)
-   InputBarSaveSettings()
    InputBarDraw(false)
    SaveState()
    InputBarFocusNative()
@@ -1080,23 +1088,20 @@ function InputBarFocusNative()
    check(DoCommand("ActivateInputArea"))
 end
 
+local inputbar_dragged = false
+
 function InputBarMouseDown(flags, hotspot_id)
-   if bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0 then
-      return true
-   end
    if bit.band(flags, miniwin.hotspot_got_lh_mouse) == 0 then
       return true
    end
 
    if bit.band(flags, miniwin.hotspot_got_control) ~= 0 then
-      if GetVariable("lock_down_miniwindows") == "1" then
+      if inputbar_window.windowinfo.drag_locked then
          return true
       end
       inputbar_rect:cancel_selection()
-      InputBarUpdateWindowInfo(
-         WindowInfo(inputBar, 10),
-         WindowInfo(inputBar, 11))
       inputbar_moving = true
+      inputbar_dragged = false
       return false
    end
 
@@ -1117,6 +1122,15 @@ function InputBarDragMove(flags, hotspot_id)
    end
 
    if inputbar_moving then
+      if not inputbar_dragged then
+         local info = inputbar_window.windowinfo
+         if WindowInfo(inputBar, 17) == info.origx + info.startx and
+            WindowInfo(inputBar, 18) == info.origy + info.starty then
+            return true
+         end
+         inputbar_dragged = true
+         inputbar_resized_left = nil
+      end
       if inputbar_attached then
          inputbar_detached_width = WindowInfo(inputBar, 3)
          inputbar_attached = false
@@ -1129,8 +1143,8 @@ function InputBarDragMove(flags, hotspot_id)
    end
 
    inputbar_rect:update_selection(
-      WindowInfo(inputBar, 14),
-      WindowInfo(inputBar, 15))
+      WindowInfo(inputBar, 17) - WindowInfo(inputBar, 10),
+      WindowInfo(inputBar, 18) - WindowInfo(inputBar, 11))
    return true
 end
 
@@ -1146,7 +1160,7 @@ function InputBarResizeMouseDown(flags, hotspot_id)
       bit.band(flags, miniwin.hotspot_got_lh_mouse) == 0 then
       return
    end
-   inputbar_resize_start_x = WindowInfo(inputBar, 17)
+   inputbar_resize_start_x = window_snap.mouse_down_position(inputBar)
    inputbar_resize_start_width = WindowInfo(inputBar, 3)
    inputbar_resize_snap = window_snap.begin_resize(inputBar)
    if inputbar_resize_snap then inputbar_resize_snap.resize_y = false end
@@ -1176,6 +1190,8 @@ function InputBarResizeDragMove(flags, hotspot_id)
       window_snap.show_feedback(selection)
    end
    if width ~= WindowInfo(inputBar, 3) then
+      -- Keep the visible left edge fixed without changing the saved position.
+      inputbar_resized_left = left
       inputbar_detached_width = width
       InputBarRefresh(true)
       BufferedRepaint()
@@ -1185,7 +1201,6 @@ end
 function InputBarResizeDragRelease(flags, hotspot_id)
    if inputbar_resize_start_x then
       InputBarEndResize()
-      InputBarSaveSettings()
       SaveState()
       InputBarFocusNative()
    end
@@ -1194,39 +1209,25 @@ end
 function InputBarDragRelease(flags, hotspot_id)
    local was_moving = inputbar_moving
    if inputbar_moving then
-      inputbar_attached = false
-      SetVariable("inputbar_attached", "0")
-      InputBarPositionDetached()
-      movewindow.save_state(inputBar)
-      InputBarSaveSettings()
-      SaveState()
+      if inputbar_dragged then
+         InputBarPositionDetached()
+         movewindow.save_state(inputBar)
+         SaveState()
+      end
       inputbar_rect:cancel_selection()
    elseif inputbar_rect then
       inputbar_rect:finish_selection(
-         WindowInfo(inputBar, 14),
-         WindowInfo(inputBar, 15))
+         WindowInfo(inputBar, 17) - WindowInfo(inputBar, 10),
+         WindowInfo(inputBar, 18) - WindowInfo(inputBar, 11))
    end
    inputbar_moving = false
    InputBarFocusNative()
    return not was_moving
 end
 
-function InputBarCancelMouseDown(flags, hotspot_id)
-   inputbar_moving = false
-   if inputbar_rect then
-      inputbar_rect:cancel_selection()
-   end
-   return true
-end
-
 function InputBarMouseUp(flags, hotspot_id)
-   if bit.band(flags, miniwin.hotspot_got_rh_mouse) ~= 0 then
-      inputbar_window:right_click_menu(hotspot_id)
-      InputBarFocusNative()
-      return true
-   end
+   ThemedWindowClass.RightClickMenuCallback(flags, hotspot_id, inputBar)
    InputBarFocusNative()
-   return false
 end
 
 function OnPluginCommandSelectionChanged()
@@ -1368,38 +1369,41 @@ function LayoutRestore(key)
       end
       -- do the other plugins
       SetBufferedRepaintPaused(true)
-      local plugins_to_reload = {}
+      local plugins_to_redraw = {}
       for mwid,rect in pairs(layout) do
          if mwid ~= "aard_layout_trect" then
             local pid = WindowInfo(mwid, 23)
             if pid and (pid ~= GetPluginID()) then
+               local enabled = GetPluginInfo(pid, 17)
                if rect["left"] ~= WindowInfo(mwid, 10) or rect["top"] ~= WindowInfo(mwid, 11) or rect["width"] ~= WindowInfo(mwid, 3) or rect["height"] ~= WindowInfo(mwid, 4) then
                   WindowResize(mwid, rect["width"], rect["height"], WindowInfo(mwid, 9))
                   WindowPosition(mwid, rect["left"], rect["top"], WindowInfo(mwid, 7), WindowInfo(mwid, 8))
-                  plugins_to_reload[pid] = true
+                  if enabled then plugins_to_redraw[pid] = true end
                end
-               -- Return true to save and refresh the plugin, even if geometry did not change.
-               if GetPluginInfo(pid, 17) and PluginSupports(pid, "OnPluginLayoutRestore") == error_code.eOK then
+               -- OnPluginLayoutRestore can return true to request a redraw and save even if geometry is unchanged.
+               if enabled and PluginSupports(pid, "OnPluginLayoutRestore") == error_code.eOK then
                   local result, changed = CallPlugin(pid, "OnPluginLayoutRestore", mwid, rect["width"], rect["height"], rect["plugin_state"] or "")
                   if result ~= error_code.eOK then
                      SetBufferedRepaintPaused(false)
                      check(result)
                   end
                   if changed then
-                     plugins_to_reload[pid] = true
+                     plugins_to_redraw[pid] = true
                   end
                end
             end
          end
       end
       Repaint() -- hack because WindowPosition doesn't immediately update coordinates
-      for pid,_ in pairs(plugins_to_reload) do
+      for pid,_ in pairs(plugins_to_redraw) do
+         local status, reason, detail = CallPlugin(pid, "OnPluginRedraw")
+         -- Save the restored geometry after redraw and before any fallback reload.
          CallPlugin(pid, "SaveState")
-         local a, b = CallPlugin(pid, "OnPluginThemeChange")
-         CallPlugin(pid, "SaveState")
-         if not ((a == error_code.eOK) and b) then
-            CallPlugin(pid, "Theme.just_reloading")
+         if status == error_code.eNoSuchRoutine then
             ReloadPlugin(pid)
+         elseif status ~= error_code.eOK then
+            ColourNote("white", "red", "OnPluginRedraw failed in " .. (GetPluginInfo(pid, 1) or pid) ..
+               ". " .. (detail or reason or error_desc[status] or status))
          end
       end
       SetBufferedRepaintPaused(false)
@@ -1416,8 +1420,6 @@ function ResizeMainCallback(flags)
    if (bit.band(flags, 0x20) ~= 0) or (GetVariable("lock_down_miniwindows") == "1") then
       return
    end
-   end_startup_check()
-
    local font_height = GetInfo(212)
    local MIN_SIZE = (12 * font_height) + 1
 
@@ -1557,10 +1559,13 @@ end
 ---------------------------------------------------------------------------------
 function MouseDown(flags, hotspot_id)
    if (hotspot_id == textResizer.."_resize") then
-      startx, starty = WindowInfo (textResizer, 17), WindowInfo (textResizer, 18)
+      startx, starty = window_snap.mouse_down_position(textResizer)
       main_resize_snap = nil
-      if bit.band(flags, 0x10) ~= 0 then
-         -- Snap the scrollbar's outer right edge while retaining the saved text rectangle edges.
+      if bit.band(flags, 0x10) ~= 0 and GetVariable("lock_down_miniwindows") ~= "1" then
+         end_startup_check()
+         -- The visible output can be smaller than the saved rectangle.
+         textrect_right, textrect_bottom = GetInfo(274), GetInfo(275)
+         -- Snap the scrollbar's outer right edge.
          local border = tonumber(GetInfo(276)) or 5
          local outer_border = border + (tonumber(GetInfo(277)) or 1)
          local right_extent = border + Theme.RESIZER_SIZE + 4
@@ -1588,7 +1593,7 @@ function MouseDown(flags, hotspot_id)
          end
       end
    elseif (hotspot_id == "dragmain") then
-      startx, starty = WindowInfo (textDragger, 17), WindowInfo (textDragger, 18)
+      startx, starty = window_snap.mouse_down_position(textDragger)
       main_drag_snap = nil
       if bit.band(flags, 0x10) ~= 0 and GetVariable("lock_down_miniwindows") ~= "1" and
          window_snap.enabled() then
@@ -1870,7 +1875,7 @@ function add_main_resizer()
    if (prev_l ~= l) or (prev_t ~= t) or (prev_b ~= b) then
       il, it, ir, ib = Theme.DrawBorder(textResizer)
       -- allows textrectangle to be resized
-      Theme.AddResizeTag(textResizer, "full", il, ib-Theme.RESIZER_SIZE+1, "MouseDown", "ResizeMainCallback", "ResizeReleaseMainCallback")
+      Theme.AddResizeTag(textResizer, Theme.RESIZER_FULL, il, ib-Theme.RESIZER_SIZE+1, "MouseDown", "ResizeMainCallback", "ResizeReleaseMainCallback")
       prev_l, prev_t, prev_b = l, t, b
    end
 

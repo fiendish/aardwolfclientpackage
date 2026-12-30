@@ -133,6 +133,7 @@ USAGE:
 <script>
 <![CDATA[
 require "gmcphelper"
+local serialize = require "serialize"
 
 not_rsocials = {
    rex.new("^\\*Crash\\*, the .* smashes open\\.$"),
@@ -164,18 +165,59 @@ function OnPluginSaveState()
    SetVariable("channels_table", serialize.save("channels_table"))
    SetVariable("tabs_channel_captures", serialize.save("tabs_channel_captures"))
    SetVariable("tabs_nonchannel_captures", serialize.save("tabs_nonchannel_captures"))
-   check(SetVariable("date_format", date_format))
-   check(SetVariable("log_timestamps", log_timestamps))
+   SetVariable("date_format", date_format)
+   SetVariable("log_timestamps", log_timestamps)
 end
 
-local TabbedLog = require "tabbed_log"
-local log = TabbedLog.new(
-   nil, "Communication Log", "ChatLog.txt", #tabs_channel_captures,
-   nil, false,
-   0, 0, 656 + Theme.RESIZER_SIZE + 2, 133, -- Default window bounds.
-   false, -- The tab naming dialog uses the Windows code page.
-   Theme.STYLE_TAB
-)
+require "themed_miniwindows"
+
+local default_width = 656 + Theme.RESIZER_SIZE + 2
+local default_height = 133
+
+-- Older versions omitted unnamed tabs from the saved names.
+local names = GetVariable("tabs_names")
+if names then
+   local saved = {}
+   setfenv(assert(loadstring(names)), saved)()
+   local changed = false
+   for i = 1, #tabs_channel_captures do
+      if saved.tabs_names[i] == nil then saved.tabs_names[i], changed = "", true end
+   end
+   if changed then SetVariable("tabs_names", serialize.save("tabs_names", saved.tabs_names)) end
+end
+
+local log = ThemedTextWindow {
+   id = GetPluginID(),
+   title = "Communication Log",
+   file_suffix = "ChatLog.txt",
+   tab_names = {""},
+   default_left_position = 0,
+   default_top_position = 0,
+   -- During migration, use the old width and height only if ThemedTextWindow has no saved size.
+   default_width = tonumber(GetVariable("WINDOW_WIDTH")) or default_width,
+   default_height = tonumber(GetVariable("WINDOW_HEIGHT")) or default_height,
+   resizeable = true,
+   text_scrollable = true,
+   text_selectable = true,
+   add_copy_right_click_options = true,
+   url_hyperlinks = true,
+   autowrap = true,
+   use_text_font_for_title = true,
+   text_font_size = 8,
+   text_padding = 3,
+   button_style = Theme.STYLE_TAB,
+}
+-- reset() reads these same fields. Without this step, resetaard would reuse the old size.
+log.default_width = default_width
+log.default_height = default_height
+
+-- Use the active tab's highlight mode from versions that stored one mode per tab.
+local modes = not tonumber(GetVariable("tab_highlight_mode")) and GetVariable("tabs_active_seen_highlight")
+if modes then
+   local saved = {}
+   setfenv(assert(loadstring(modes)), saved)()
+   if saved.tabs_active_seen_highlight[log.current_tab] == 0 then log.highlight_mode = 0 end
+end
 
 function reduce_diverse_channels()
    channels_table = {}
@@ -235,35 +277,30 @@ addDefaultChannels()
 reduce_diverse_channels()
 
 function addTab()
-   local tab = log.addLogTab(nil, false)
+   local tab = log:add_tab()
    tabs_channel_captures[tab] = {}
    tabs_nonchannel_captures[tab] = {}
 
    addDefaultChannels()
-   log.drawTabs()
 
    return tab
 end
 
--- keep these calls available to other plugins
-findTab = log.findTab
-nameTab = log.nameTab
-setTabByName = log.setTabByName
+function findTab(name) return log:find_tab(name) end
+function nameTab(position, name) return log:rename_tab(position, name) end
+function setTabByName(name)
+   if type(name) == "string" then log:select_tab(name) end
+end
 
 function getNamedTab(name)
-   local existing = log.findTab(name)
-   if existing then
-      return existing
-   else
-      return log.nameTab(addTab(), name)
-   end
+   return log:find_tab(name) or log:rename_tab(addTab(), name)
 end
 
 function removeTab()
-   if log.num_tabs < 2 then return end
+   if #log.tabs < 2 then return end
    table.remove(tabs_channel_captures, log.current_tab)
    table.remove(tabs_nonchannel_captures, log.current_tab)
-   log.removeLogTab()
+   log:remove_tab()
 end
 
 function OnPluginListChanged ()
@@ -271,7 +308,7 @@ function OnPluginListChanged ()
    CallPlugin ("55616ea13339bc68e963e1f8", "enable_hiding", true, GetPluginID())
 end
 
-local function storeMessage(multiline_styles, positions, category, add_timestamp, omit_log, links)
+local function storeMessage(multiline_styles, positions, add_timestamp, omit_log, links)
    local timestamp = add_timestamp ~= false and os.date(date_format) or ""
    local file_styles
    if log.should_log_to_file and not omit_log then
@@ -300,13 +337,13 @@ local function storeMessage(multiline_styles, positions, category, add_timestamp
       })
    end
 
-   log.addToTabs(multiline_styles, positions, links, category)
+   log:add_text_to_tabs(multiline_styles, positions, links)
    if file_styles then
       local prefix
       if log_timestamps == 1 and timestamp ~= "" then
          prefix = (log.log_colour_codes == 1 and "@w" or "") .. timestamp
       end
-      log.logToFile(file_styles, prefix)
+      log:log_to_file(file_styles, prefix)
    end
 end
 
@@ -330,7 +367,7 @@ function storeFromOutside(text, tab, add_timestamp, omit_log, serialized_links)
    if tab == nil then
       tab = 1
    elseif type(tab) == "string" then
-      tab = log.findTab(tab)
+      tab = log:find_tab(tab)
    end
    if not tab then return false end
 
@@ -346,7 +383,7 @@ function storeFromOutside(text, tab, add_timestamp, omit_log, serialized_links)
    if serialized_links then
       links = loadstring("return "..serialized_links)()
    end
-   storeMessage(multiline_styles, {tab}, nil, add_timestamp, omit_log, links)
+   storeMessage(multiline_styles, {tab}, add_timestamp, omit_log, links)
    return log.tabs[tab] ~= nil
 end
 
@@ -397,7 +434,7 @@ local function matchingTabs(captures, label)
 end
 
 function storeNonChannel(multiline_styles, label)
-   storeMessage(multiline_styles, matchingTabs(tabs_nonchannel_captures, label), "nonchannel:" .. label)
+   storeMessage(multiline_styles, matchingTabs(tabs_nonchannel_captures, label))
 end
 
 function storeChannel(multiline_styles, label)
@@ -406,7 +443,7 @@ function storeChannel(multiline_styles, label)
          addNewChannel(label)
       end
    end
-   storeMessage(multiline_styles, matchingTabs(tabs_channel_captures, label), "channel:" .. label)
+   storeMessage(multiline_styles, matchingTabs(tabs_channel_captures, label))
 end
 
 function OnPluginBroadcast(msg, id, name, text)
@@ -430,16 +467,19 @@ function OnPluginBroadcast(msg, id, name, text)
    end
 end
 
-chat_scroll_to_end = log.tab_scroll_to_end
-reset_aard = log.reset_aard
+function chat_scroll_to_end() log:scroll_to_end() end
+function reset_aard()
+   log:reset()
+   log:show()
+end
 
 function chat_show(name, line, wildcards)
-   log.show()
+   log:show()
    ColourNote("yellow", "", "Chats window now shown. Type 'chats hide' to hide it.")
 end -- function chat_show
 
 function chat_hide(name, line, wildcards)
-   log.hide()
+   log:hide()
    ColourNote("yellow", "", "Chats window now hidden. Type 'chats show' to see it again.")
 end -- function chat_hide
 
@@ -453,12 +493,12 @@ local timestamp_formats = {
    {"01:22:06 PM", "[%I:%M:%S %p] "},
 }
 
-log.set_menu_items(function()
+log:set_menu_extension(function()
    local window_items = {
       {
          "Add New Tab",
          function()
-            log.setTab(addTab())
+            log:select_tab(addTab())
             SaveState()
          end
       },
@@ -493,11 +533,11 @@ log.set_menu_items(function()
       {
          "Name This Tab",
          function()
-            local name = utils.inputbox("Choose a (preferably short) name for this channel capture tab", "Name Channel Tab", tostring(log.tabs[log.current_tab].name or log.current_tab))
+            local name = utils.inputbox("Choose a (preferably short) name for this channel capture tab", "Name Channel Tab", tostring(log:get_tab_name() or log.current_tab))
             if not name then
                return -- cancel was pressed, so keep existing name
             end
-            log.nameTab(log.current_tab, name)
+            log:rename_tab(log.current_tab, name)
             SaveState()
          end
       },
@@ -547,7 +587,7 @@ log.set_menu_items(function()
          end
       },
       {"<", ""},
-      (log.num_tabs < 2) and {"^Remove This Tab", ""} or {
+      (#log.tabs < 2) and {"^Remove This Tab", ""} or {
          "Remove This Tab",
          function()
             removeTab()
@@ -674,7 +714,7 @@ function test(arg)
    for i = 1, math.random(arg) do
       storeFromOutside(
          string.random(math.random(200)),
-         math.random(log.num_tabs)
+         math.random(#log.tabs)
       )
    end
 end

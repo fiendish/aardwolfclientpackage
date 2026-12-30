@@ -49,12 +49,15 @@ function apply_theme(theme)
    SetBufferedRepaintPaused(true)
    for _, pid in ipairs(GetPluginList()) do
       if (pid ~= GetPluginID()) and GetPluginInfo(pid, 17) and (PluginSupports(pid, "Theme.b9315e040989d3f81f4328d6") == error_code.eOK) then
-         local _, t = CallPlugin(pid, "Theme.get_theme")
-         if t ~= theme then
-            local a, b = CallPlugin(pid, "OnPluginThemeChange")
-            if not ((a == error_code.eOK) and b) then
+         local _, current_theme = CallPlugin(pid, "Theme.get_theme")
+         if current_theme ~= theme then
+            local status, reason, detail = CallPlugin(pid, "OnPluginThemeChange")
+            if status == error_code.eNoSuchRoutine then
                CallPlugin(pid, "Theme.just_reloading")
                ReloadPlugin(pid)
+            elseif status ~= error_code.eOK then
+               ColourNote("white", "red", "OnPluginThemeChange failed in " .. (GetPluginInfo(pid, 1) or pid) ..
+                  ". " .. (detail or reason or error_desc[status] or status))
             end
          end
       end

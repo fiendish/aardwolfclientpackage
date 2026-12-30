@@ -450,7 +450,7 @@ function Print()
       end
    end
 
-   Theme.AddResizeTag(win, 1, nil, nil, "MouseDown", "ResizeMoveCallback", "ResizeReleaseCallback")
+   Theme.AddResizeTag(win, Theme.RESIZER_DEMI, nil, nil, "MouseDown", "ResizeMoveCallback", "ResizeReleaseCallback")
 
    BufferedRepaint()
 end
@@ -721,6 +721,9 @@ function OnPluginDisable ()
 end
 
 function OnPluginEnable ()
+   movewindow.save_state(win)
+   width, height = WindowInfo(win, 3), WindowInfo(win, 4)
+   resize_window()
    WindowShow( win, true)
 end
 

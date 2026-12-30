@@ -392,7 +392,7 @@ function DisplayStatsPage()
    end -- Only draw bars if we have data.
 
    Theme.DressWindow(win, nil, nil)
-   Theme.AddResizeTag(win, 1, nil, nil, "MouseDown", "ResizeMoveCallback", "ResizeReleaseCallback")
+   Theme.AddResizeTag(win, Theme.RESIZER_DEMI, nil, nil, "MouseDown", "ResizeMoveCallback", "ResizeReleaseCallback")
 
    BufferedRepaint()
 end -- DisplayStatsPage
@@ -732,8 +732,9 @@ function OnPluginDisable()
 end --  OnPluginDisable
 
 function OnPluginEnable()
-   WindowShow(win, true)
    SaveState()
+   resize_window()
+   WindowShow(win, true)
 end -- OnPluginEnable
 
 
