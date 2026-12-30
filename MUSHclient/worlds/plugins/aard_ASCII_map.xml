@@ -398,7 +398,7 @@ end
 
 function DisplayMapPage()
    styles = { }
-   bodyleft, bodytop, bodyright, bodybottom = Theme.DressWindow(win, font_id, (show_title == 1) and "\n" or nil, "left")
+   bodyleft, bodytop, bodyright, bodybottom = Theme.DressWindow(win, font_id, (show_title == 1) and "\n" or nil, Theme.ALIGN_LEFT)
 
    local n = #map_lines
 
@@ -472,7 +472,7 @@ function DisplayMapPage()
       end
    end
 
-   Theme.AddResizeTag(win, 1, nil, nil, "MouseDown", "ResizeMoveCallback", "ResizeReleaseCallback")
+   Theme.AddResizeTag(win, Theme.RESIZER_DEMI, nil, nil, "MouseDown", "ResizeMoveCallback", "ResizeReleaseCallback")
 
    -- show it now (or refresh)
    WindowShow(win, true)

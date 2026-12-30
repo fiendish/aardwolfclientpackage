@@ -192,8 +192,8 @@ local function make_dragmove_handler (mwi)
   
     local win = mwi.win
   
-    -- see if other action wanted
-    if mwi.drag_locked or (mwi.preprocess.dragmove and mwi.preprocess.dragmove(flags, hotspot_id, win)) then
+    -- A movement lock still allows drag action overrides
+    if (mwi.preprocess.dragmove and mwi.preprocess.dragmove(flags, hotspot_id, win)) or mwi.drag_locked then
        return
     end -- if handler
     

@@ -1677,7 +1677,7 @@ end
 function draw_window_frame(room_name, room_uid, area_name, target_window, paint_only)
    target_window = target_window or win
    bodyleft, bodytop, bodyright, bodybottom = Theme.DrawBorder(target_window)
-   bodytop = Theme.DrawTitleBar(target_window, FONT_ID, title_color .. room_name, "center")
+   bodytop = Theme.DrawTitleBar(target_window, FONT_ID, title_color .. room_name, Theme.ALIGN_CENTER)
    if not paint_only then
       Theme.AddDragHotspot(win, bodytop)
    end
@@ -1751,7 +1751,7 @@ local function draw_frame_controls(job, target_window)
          "mapper.blink_title")
    end
 
-   local resize_x, resize_y = Theme.DrawResizeTag(target_window, 1)
+   local resize_x, resize_y = Theme.DrawResizeTag(target_window, Theme.RESIZER_DEMI)
    Theme.AddResizeHotspot(win, resize_x, resize_y, "mapper.resize_mouse_down", "mapper.resize_move_callback",
       "mapper.resize_release_callback")
 
@@ -2415,7 +2415,7 @@ local function draw_credits()
    end
 
    Theme.DrawBorder(offscreen_window)
-   local resize_x, resize_y = Theme.DrawResizeTag(offscreen_window, 1)
+   local resize_x, resize_y = Theme.DrawResizeTag(offscreen_window, Theme.RESIZER_DEMI)
    Theme.AddResizeHotspot(win, resize_x, resize_y, "mapper.resize_mouse_down", "mapper.resize_move_callback",
       "mapper.resize_release_callback")
    drawing.map_region.frame_ready = false

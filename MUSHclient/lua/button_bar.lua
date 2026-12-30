@@ -5,7 +5,8 @@
 -- After WindowFont changes the bar's font, the next height() or draw() updates
 -- button sizes. Pass true as the third argument to add() for a UTF-8 label.
 --
--- The default style is Theme.STYLE_3D. Style and selection mode names are case-insensitive.
+-- The default style is Theme.STYLE_3D. The default selection mode is Theme.BUTTON_SELECT_CLICK.
+-- Style and selection mode names are case-insensitive.
 -- Theme.STYLE_TAB moves the selected button's row to the bottom.
 -- Other styles keep the row order. Theme.STYLE_TRANSPARENT shows the window behind
 -- idle buttons on a transparent miniwindow. Gaps and margins are in pixels.
@@ -16,9 +17,10 @@
 --
 -- Buttons keep their IDs when renamed or moved. A missing label shows the
 -- button's position. Call draw() after changing the bar in code. Either mouse button clears
--- the button's highlight and applies the selection mode: "click" never stays
--- active, "toggle" allows one active button, and "multitoggle" toggles each
--- button independently. Set require_selection to true to activate the first
+-- the button's highlight and applies the selection mode. Theme.BUTTON_SELECT_CLICK keeps
+-- buttons inactive. Theme.BUTTON_SELECT_TOGGLE allows one active button.
+-- Theme.BUTTON_SELECT_MULTITOGGLE toggles each button independently.
+-- Set require_selection to true to activate the first
 -- button and keep at least one active while the bar has buttons. Multitoggle
 -- supports the flat, transparent, and 3D styles. After the bar draws and requests a repaint,
 -- on_left_click receives the button ID, its new active state, and its position.
@@ -405,12 +407,12 @@ end
 -- Public interface.
 function ButtonBar.new(win, font, selection_mode, require_selection, style, on_left_click, on_right_click, on_redraw,
    left, top, width, horizontal_gap, vertical_gap, fill_width, columnar, column_width)
-   if selection_mode == nil then selection_mode = "toggle" end
+   if selection_mode == nil then selection_mode = Theme.BUTTON_SELECT_CLICK end
    local mode = type(selection_mode) == "string" and selection_mode:lower()
-   assert(mode == "click" or mode == "toggle" or mode == "multitoggle",
+   assert(mode == Theme.BUTTON_SELECT_CLICK or mode == Theme.BUTTON_SELECT_TOGGLE or mode == Theme.BUTTON_SELECT_MULTITOGGLE,
       "Unknown button bar selection mode: " .. tostring(selection_mode))
    assert(require_selection == nil or type(require_selection) == "boolean", "require_selection must be a boolean")
-   assert(not require_selection or mode ~= "click", "Click buttons cannot require a selection")
+   assert(not require_selection or mode ~= Theme.BUTTON_SELECT_CLICK, "Click buttons cannot require a selection")
    local bar = setmetatable({
       win = win,
       font = assert(font, "A button bar needs a font ID"),
@@ -447,7 +449,8 @@ function ButtonBar:set_style(value)
    local style = type(value) == "string" and value:upper()
    assert(style == Theme.STYLE_3D or style == Theme.STYLE_FLAT
       or style == Theme.STYLE_TAB or style == Theme.STYLE_TRANSPARENT, "Unknown button bar style: " .. tostring(value))
-   assert(style ~= Theme.STYLE_TAB or self.selection_mode ~= "multitoggle", "Theme.STYLE_TAB does not support multitoggle")
+   assert(style ~= Theme.STYLE_TAB or self.selection_mode ~= Theme.BUTTON_SELECT_MULTITOGGLE,
+      "Theme.STYLE_TAB does not support multitoggle")
    if self.style == style then return false end
    self.style = style
    self.rows = nil
@@ -576,10 +579,10 @@ function ButtonBar:select(id, active)
    local button = get_button(self, id)
    if active == nil then active = true end
    assert(type(active) == "boolean", "Button selection must be true or false")
-   assert(not active or self.selection_mode ~= "click", "Click buttons cannot stay active")
+   assert(not active or self.selection_mode ~= Theme.BUTTON_SELECT_CLICK, "Click buttons cannot stay active")
    if button.active == active then return false end
    if not active and self.require_selection and self.active_count == 1 then return false end
-   if self.selection_mode == "toggle" then
+   if self.selection_mode == Theme.BUTTON_SELECT_TOGGLE then
       local previous = self.active
       if previous then previous.active = false end
       self.active = active and button or nil
@@ -595,9 +598,9 @@ function ButtonBar:select(id, active)
    return true
 end
 
-function ButtonBar:selected(id)
+function ButtonBar:is_selected(id)
    if id ~= nil then return get_button(self, id).active end
-   if self.selection_mode == "multitoggle" then
+   if self.selection_mode == Theme.BUTTON_SELECT_MULTITOGGLE then
       local ids = {}
       for _, button in ipairs(self.order) do
          if button.active then ids[#ids + 1] = button.id end
@@ -701,6 +704,20 @@ function ButtonBar:disable()
    pending_redraws[self] = nil
 end
 
+function ButtonBar._disable_in_body(window, keep_bar)
+   for bar in pairs(bars) do
+      if bar ~= keep_bar and tostring(bar.win) == window.id then
+         for _, bounds in pairs(bar.drawn) do
+            if bounds.bottom > window.bodytop and bounds.top <= window.bodybottom
+               and bounds.right > window.bodyleft and bounds.left <= window.bodyright then
+               bar:disable()
+               break
+            end
+         end
+      end
+   end
+end
+
 function ButtonBar:destroy()
    self:disable()
    self.order, self.by_id, self.active = {}, {}, nil
@@ -710,7 +727,7 @@ end
 
 local function click_button(button)
    local bar = button.bar
-   local accepted = bar.selection_mode == "click" or bar:select(button.id, not button.active)
+   local accepted = bar.selection_mode == Theme.BUTTON_SELECT_CLICK or bar:select(button.id, not button.active)
    if accepted or button.highlight then
       button.highlight = nil
       request_redraw(bar)

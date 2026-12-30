@@ -13,7 +13,7 @@ ScrollBar_defaults = {
 ScrollBar_mt = { __index = ScrollBar }
 
 function ScrollBar.new(window, name, left, top, right, bottom, min_thumb_size)
-   new_sb = setmetatable(copytable.deep(ScrollBar_defaults), ScrollBar_mt)
+   local new_sb = setmetatable(copytable.deep(ScrollBar_defaults), ScrollBar_mt)
    new_sb.id = "ScrollBar_"..window.."_"..name
    new_sb.name = name
    new_sb.window = window
@@ -41,6 +41,7 @@ end
 
 function ScrollBar:unInit()
    self.keepscrolling = ""
+   if not self.has_hotspots then return end
    self.has_hotspots = false
    self:_delHotspot("up")
    self:_delHotspot("down")
@@ -55,6 +56,7 @@ function ScrollBar:setRect(left, top, right, bottom)
       self.bottom = bottom
       self.width = right-left
       self.height = bottom-top
+      if not self.has_hotspots then return end
       WindowMoveHotspot(self.window, self:generateHotspotID("up"), self.left, self.top, self.right, self.top + self.width)
       WindowMoveHotspot(self.window, self:generateHotspotID("down"), self.left, self.bottom - self.width, self.right, self.bottom)
    end
@@ -240,6 +242,7 @@ function ScrollBar.mouseUp(flags, hotspot_id)
 end
 
 function ScrollBar:generateHotspotID(id)
+   assert(self.window, "Cannot register a hotspot on a destroyed scrollbar")
    local hotspot_id = self.id.."_hotspot_"..id
    ScrollBar.hotspot_map[hotspot_id] = self
    return hotspot_id

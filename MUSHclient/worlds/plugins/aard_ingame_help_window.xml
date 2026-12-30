@@ -354,12 +354,12 @@ function build_window(window_styles, hyperlinks_function)
       0,  -- default_width
       0,  -- default_height
       "Aardwolf In-Game Help",  -- title
-      "center",  -- title alignment
-      true,  -- is_temporary (closeable)
+      Theme.ALIGN_CENTER,  -- title alignment
+      true,  -- is_closeable
       true,  -- resizeable
       true,  -- text_scrollable
       true,  -- text_selectable
-      true,  -- text_copyable
+      true,  -- add_copy_right_click_options
       true,  -- url_hyperlinks
       true,  -- autowrap
       nil,  -- title_font_name

@@ -343,6 +343,11 @@ function window_snap.snap_bounds(bounds, snap)
       matches = matches}
 end
 
+-- WindowInfo 17 and 18 only update when the mouse moves or the button is released.
+function window_snap.mouse_down_position(win)
+   return WindowInfo(win, 10) + WindowInfo(win, 14), WindowInfo(win, 11) + WindowInfo(win, 15)
+end
+
 -- Record the mouse and size once. Resize callbacks keep their own width and
 -- height, so they must receive snapped mouse coordinates before they update them.
 function window_snap.begin_resize(win, bounds, extra_excluded)
@@ -350,10 +355,11 @@ function window_snap.begin_resize(win, bounds, extra_excluded)
       return nil
    end
    local threshold, offset = window_snap.get_settings()
+   local x, y = window_snap.mouse_down_position(win)
    return {
       win = win,
-      mouse_x = WindowInfo(win, 17),
-      mouse_y = WindowInfo(win, 18),
+      mouse_x = x,
+      mouse_y = y,
       width = bounds and (bounds.right - bounds.left) or WindowInfo(win, 3),
       height = bounds and (bounds.bottom - bounds.top) or WindowInfo(win, 4),
       left = bounds and bounds.left,

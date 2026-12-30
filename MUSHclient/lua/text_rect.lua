@@ -46,21 +46,38 @@ TextRect_defaults = {
 }
 TextRect_mt = { __index = TextRect }
 
+local function scrollbar_bounds(top, right, bottom, bottom_margin)
+   return right - Theme.RESIZER_SIZE + 1, top, right, bottom + 1 - bottom_margin
+end
+
+local function scroll_from_bar(rect, step)
+   rect.start_line = step
+   rect:draw(true, true)
+end
+
+-- The bounds include the optional scrollbar. Leave room below it for a resize handle if needed.
 function TextRect.new(
    window, name, left, top, right, bottom, max_lines, scrollable, background_color,
    padding, font_name, font_size, external_scroll_handler, call_on_select,
    unselectable, uncopyable, no_url_hyperlinks, no_autowrap,
-   menu_generator_function, line_spacing
+   menu_generator_function, line_spacing, right_click_menu, with_scrollbar, scrollbar_bottom_margin
 )
    local new_tr = setmetatable(copytable.deep(TextRect_defaults), TextRect_mt)
    new_tr.id = "TextRect_"..window.."_"..name
    new_tr.window = window
    new_tr.name = name
+   if with_scrollbar then
+      require "scrollbar"
+      new_tr.scrollbar_bottom_margin = scrollbar_bottom_margin or 0
+      new_tr.scrollbar = ScrollBar.new(window, name, scrollbar_bounds(top, right, bottom, new_tr.scrollbar_bottom_margin))
+      new_tr:addUpdateCallback(new_tr.scrollbar, new_tr.scrollbar.setScroll)
+      new_tr.scrollbar:addUpdateCallback(new_tr, scroll_from_bar)
+   end
    new_tr:configure(
       left, top, right, bottom, max_lines, scrollable, background_color,
       padding, font_name, font_size, external_scroll_handler, call_on_select,
       unselectable, uncopyable, no_url_hyperlinks, no_autowrap,
-      menu_generator_function, line_spacing)
+      menu_generator_function, line_spacing, right_click_menu)
    return new_tr
 end
 
@@ -69,6 +86,11 @@ function TextRect:set_bgcolor(bgcolor)
       self.background_color = bgcolor or self.background_color
       self.highlight_color = getHighlightColor(self.background_color)
    end
+end
+
+local function visible_lines(height, line_height)
+   -- Allow a partial line and keep the scroll position valid even during a resize.
+   return math.max(1, math.floor((height + line_height / 3) / line_height))
 end
 
 function TextRect:setLineSpacing(line_spacing)
@@ -81,8 +103,7 @@ function TextRect:setLineSpacing(line_spacing)
       self.line_height = self.font_height
    end
    if self.padded_height then
-      -- Keep this calculation consistent with setRect.
-      self.rect_lines = math.floor((self.padded_height + (self.line_height / 3)) / self.line_height)
+      self.rect_lines = visible_lines(self.padded_height, self.line_height)
    end
 end
 
@@ -90,9 +111,10 @@ function TextRect:configure(
    left, top, right, bottom, max_lines, scrollable, background_color,
    padding, font_name, font_size, external_scroll_handler, call_on_select,
    unselectable, uncopyable, no_url_hyperlinks, no_autowrap,
-   menu_generator_function, line_spacing
+   menu_generator_function, line_spacing, right_click_menu
 )
    self:setExternalMenuFunction(menu_generator_function)
+   self.right_click_menu = right_click_menu
    self.scrollable = scrollable
    self.external_scroll_handler = external_scroll_handler
    self.call_on_select = call_on_select
@@ -208,7 +230,7 @@ function TextRect:addText(message, hyperlinks)
       -- extract URLs so we can add our movespots later
       local links = {}
       if hyperlinks then
-         if (hyperlinks[i] == nil) or ((type(hyperlinks[i]) == "table") and ((next(hyperlinks[i]) == nil) or (#hyperlinks[i] > 1))) then
+         if (hyperlinks[i] == nil) or ((type(hyperlinks[i]) == "table") and ((next(hyperlinks[i]) == nil) or (#hyperlinks[i] > 0))) then
             links = copytable.deep(hyperlinks[i] or {})
          else
             links = copytable.deep(hyperlinks)
@@ -557,7 +579,7 @@ function TextRect:styles_width(styles, show_bold)
    if show_bold == nil then
       show_bold = (GetOption("show_bold")== 1)
    end
-   return StylesWidth(self.window, self.font, self.font_bold, styles, show_bold)
+   return StylesWidth(self.window, self.font, self.font_bold, styles, show_bold, self.utf8)
 end
 
 function TextRect:set_cursor(line_number, offset, visible, show_bold)
@@ -647,7 +669,11 @@ function TextRect:draw(cleanup_first, inside_callback)
    local zx = nil
    local line_styles = {}
    local count = 0
-   self.display_start_line, self.display_end_line = self:snapToBottom()
+   if self.scrollbar then
+      self:setScroll(self.start_line, true)
+   else
+      self.display_start_line, self.display_end_line = self:snapToBottom()
+   end
    if self.num_wrapped_lines >= 1 then
       local show_bold = (GetOption("show_bold")== 1)
       local utf8 = self:usesUTF8()
@@ -744,6 +770,10 @@ function TextRect:snapToBottom()
 end
 
 function TextRect:setRect(left, top, right, bottom)
+   if self.scrollbar then
+      self.scrollbar:setRect(scrollbar_bounds(top, right, bottom, self.scrollbar_bottom_margin))
+      right = self.scrollbar.left
+   end
    self.left = left
    self.top = top
    self.right = right
@@ -760,8 +790,7 @@ function TextRect:setRect(left, top, right, bottom)
       WindowMoveHotspot(self.window, self.area_hotspot, self.left, self.top, self.right, self.bottom)
    end
    if self.line_height then
-      -- add a third of a line before subdividing to make resizing a bit more comfortable
-      self.rect_lines = math.floor((self.padded_height+(self.line_height/3)) / self.line_height)
+      self.rect_lines = visible_lines(self.padded_height, self.line_height)
    end
 end
 
@@ -852,7 +881,8 @@ function TextRect:setScroll(new_pos, no_draw_after)
    self.display_start_line = self.start_line
    self.display_end_line = self.end_line
    if not no_draw_after then
-      self:draw(true, true)
+      -- Update an attached scrollbar. External scroll handlers manage their own redraws.
+      self:draw(true, not self.scrollbar)
    end
 end
 
@@ -924,12 +954,16 @@ function TextRect:unInit()
       self.area_hotspot = nil
    end
    self:_deleteHyperlinks()
+   if self.scrollbar then self.scrollbar:unInit() end
 end
 
 function TextRect:destroy()
    self:unInit()
-   check(WindowFont(self.window, self.font, "", 0))
-   check(WindowFont(self.window, self.font_bold, "", 0))
+   WindowFont(self.window, self.font, "", 0)
+   WindowFont(self.window, self.font_bold, "", 0)
+   -- Leave the text readable after close. Another window can reuse the native ID.
+   self.window = nil
+   if self.scrollbar then self.scrollbar.window = nil end
 end
 
 function TextRect:get_target_bounds(separator_pattern, line_number, target_x, partition_cache_key)
@@ -1035,13 +1069,15 @@ function TextRect:hit_test(x, y, options)
       }
    end
 
-   if unit == "word" then
-      local first =
-         self:get_target_bounds(".", line_number, x, options.cache_key or "hit_test_character")
-      if first == nil then
-         return
-      end
+   -- Measure each UTF-8 character with its continuation bytes. Offsets stay in bytes.
+   local character_pattern = self.utf8 and ".[\128-\191]*" or "."
+   local first, last, first_x, last_x =
+      self:get_target_bounds(character_pattern, line_number, x, options.cache_key or "hit_test_character")
+   if first == nil then
+      return
+   end
 
+   if unit == "word" then
       local wrapped_offset = first
       local raw_line, raw_offset = self:wrapped_to_raw(line_number, wrapped_offset)
       local raw = raw_line and self.raw_lines[raw_line]
@@ -1067,13 +1103,6 @@ function TextRect:hit_test(x, y, options)
          last_line = last_line,
          last_offset = last_offset
       }
-   end
-
-   local cache_key = options.cache_key or ("hit_test_" .. unit)
-   local first, last, first_x, last_x =
-      self:get_target_bounds(".", line_number, x, cache_key)
-   if first == nil then
-      return
    end
 
    local offset = first
@@ -1498,6 +1527,9 @@ function TextRect:setExternalMenuFunction(menu_generator_function)
 end
 
 function TextRect:rightClickMenu(hotspot_id)
+   -- A custom menu replaces the copy and link commands. A generator adds to them.
+   if self.right_click_menu then return self.right_click_menu(hotspot_id) end
+
    local menu_text = {}
    local menu_functions = {}
 
@@ -1576,30 +1608,34 @@ function TextRect.clickUrl(flags, hotspot_id)
 end
 
 function TextRect:serializeContents()
-   require "serialize"
-   local keys = {
-      raw_lines = {},
-      start_line = 1,
-   }
-
-   local contents = {}
-   for k,v in pairs(keys) do
-      contents[k] = self[k]
-   end
-
-   return serialize.save_simple(contents)
+   return require("serialize").save_simple({
+      raw_lines = self.raw_lines,
+      start_line = self.start_line,
+      num_wrapped_lines = self.num_wrapped_lines,
+   })
 end
 
 function TextRect:deserializeContents(contents, no_draw_after)
-   if (type(contents) == "string") and (contents ~= "") then
-      local contents = loadstring("return "..contents)()
-      if (type(contents) == "table") and contents.raw_lines and contents.start_line then
-         self.raw_lines = contents.raw_lines
-         self.num_raw_lines = #self.raw_lines
-         self:reWrapLines()
-         self:setScroll(contents.start_line, no_draw_after)
+   local saved = setfenv(assert(loadstring("return " .. contents)), {})()
+   assert(type(saved) == "table" and type(saved.raw_lines) == "table"
+      and type(saved.start_line) == "number" and saved.start_line % 1 == 0 and saved.start_line >= 1,
+      "Invalid TextRect history")
+   local lines, start = saved.raw_lines, saved.start_line
+   local count = saved.num_wrapped_lines
+   assert(count == nil or (type(count) == "number" and count % 1 == 0 and count >= 0), "Invalid TextRect history")
+   if self.max_lines > 0 then
+      -- Scroll positions count wrapped lines. Older records only have the raw count.
+      start = start - math.max(0, (count or #lines) - self.max_lines)
+      if #lines > self.max_lines then
+         local recent = {}
+         for i = #lines - self.max_lines + 1, #lines do recent[#recent + 1] = lines[i] end
+         lines = recent
       end
    end
+   self.raw_lines = lines
+   self.num_raw_lines = #self.raw_lines
+   self:reWrapLines()
+   self:setScroll(start, no_draw_after)
 end
 
 function TextRect:copyAndNotify(text)
@@ -1702,6 +1738,7 @@ function TextRect:copyFullPlain()
 end
 
 function TextRect:generateHotspotID(id)
+   assert(self.window, "Cannot register a hotspot on a destroyed TextRect")
    local hotspot_id = self.id.."_hotspot_"..id
    TextRect.hotspot_map[hotspot_id] = self
    return hotspot_id
