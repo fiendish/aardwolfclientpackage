@@ -299,6 +299,10 @@ function can_speak()
    return ((tolk and tolk.Tolk_IsLoaded() and tolk.Tolk_HasSpeech()) or sapi)
 end
 
+function is_tts_on()
+   return want_speech
+end
+
 function should_speak_now()
    return (
       want_speech

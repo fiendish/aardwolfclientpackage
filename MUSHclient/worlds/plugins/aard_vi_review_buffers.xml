@@ -55,8 +55,11 @@ buffer add    - allows you to add lines/categories yourself
 
 Settings:
 
-buffer int    - this toggles between using TTS interrupts and regular messages
-             when reviewing, category changes will still be TTS messages
+buffer tts    - toggles whether review shortcuts speak when tts is off.
+                The default is on. Review shortcuts ignore tts focus and tts running.
+
+buffer int    - toggles whether a message interrupts current speech or waits.
+                Category changes always interrupt current speech.
 
 Custom categories:
 You can easily add lines to existing categories, or make your own.
@@ -670,6 +673,7 @@ require "json"
 
 local internal_ver = "1.1.0"
 local gmcp_handler_id = "3e7dedbe37e44942dd46d264"
+local tts_plugin_id = "463242566069ebfd1b379ec1"
 local modes = {} -- for keyboard states
 local messages = {}
 local indices = {}
@@ -818,10 +822,10 @@ function buffer_get_line(name, line, wc)
    end
    if modes[wc][2] == 2 then
       SetClipboard(line)
-      Execute(";tts_interrupt copied.")
+      speak("copied.")
    end
    if modes[wc][2] == 1 then
-      Execute(";tts_interrupt "..line)
+      speak(line)
    end
 end
 
@@ -941,21 +945,20 @@ function review_add(name, line, wc)
    end
 end
 
+local function call_tts(routine, ...)
+   local status, result = CallPlugin(tts_plugin_id, routine, ...)
+   assert(status == error_code.eOK, result)
+   return result
+end
 
--- helper function to say stuff
 function speak(msg, mode)
-   if GetVariable("tts_interrupt") ~= "1" and mode ~= "tts" then
-      mode = "note"
-   else
-      mode = "tts"
+   if GetVariable("always_speak_reviews") == "0" and not call_tts("is_tts_on") then
+      return
    end
 
-   --if mode == nil then mode = "tts" end
-   if mode == "tts" then
-      Execute(";tts_interrupt " .. msg)
-   else
-      Note(msg)
-   end
+   -- Category changes always interrupt. Message review uses the saved setting.
+   local interrupt = mode == "tts" or GetVariable("tts_interrupt") == "1"
+   call_tts("say", msg, interrupt)
 end
 
 function review_url(name, line, wc)
@@ -1246,6 +1249,9 @@ function OnPluginInstall()
    print("")
    Note("Loaded Aardwolf Screenreader Review Buffers plugin, type \"buffer help\" for shortcuts and commands")
    print("")
+   if GetVariable("always_speak_reviews") == nil then
+      SetVariable("always_speak_reviews", "1")
+   end
    if GetVariable("tts_interrupt") == nil then
       SetVariable("tts_interrupt", "1")
    end
@@ -1867,33 +1873,41 @@ function logmsg(msg)
 end
 
 function buffer(alias, line, wc)
-   local togName
+   local togName, confirmationLabel
    if string.lower(wc[1]) == "debug" then
       togName = "debug"
+   elseif string.lower(wc[1]) == "tts" then
+      togName = "always_speak_reviews"
+      confirmationLabel = "Buffer TTS"
    elseif string.lower(wc[1]) == "int" then
       togName = "tts_interrupt"
+      confirmationLabel = "Buffer interrupts"
    elseif string.lower(wc[1]) == "help" then
       buffer_help()
       return
    else
       ColourNote("steelblue", "", "Valid options are:")
-      ColourNote("steelblue", "", "buffer int                    > enables/disables tts interrupt for message review (not categories)")
+      ColourNote("steelblue", "", "buffer tts                    > toggles whether review shortcuts speak when tts is off")
+      ColourNote("steelblue", "", "buffer int                    > toggles whether reviewed messages interrupt current speech")
       ColourNote("steelblue", "", "buffer add Category=Message   > adds a line to and creates category")
       ColourNote("steelblue", "", "buffer help                   > display help file")
       ColourNote("steelblue", "", "buffer debug                  > enables/disables debug for testing only")
       return
    end
-   if (GetVariable(togName) == "1") then
-      SetVariable(togName, "0")
-      print("")
-      printmsg("screenreader review buffers: " .. togName .. " has been disabled.")
-      print("")
+
+   local enabled = GetVariable(togName) ~= "1"
+   SetVariable(togName, enabled and "1" or "0")
+   print("")
+   if confirmationLabel then
+      local message = confirmationLabel .. (enabled and " on." or " off.")
+      printmsg(message)
+      if not call_tts("should_speak_now") then
+         call_tts("say", message, true)
+      end
    else
-      SetVariable(togName, "1")
-      print("")
-      printmsg("screenreader review buffers: " .. togName .. " has been enabled.")
-      print("")
+      printmsg("screenreader review buffers: " .. togName .. " has been " .. (enabled and "enabled." or "disabled."))
    end
+   print("")
 end
 
 function OnPluginSaveState()
