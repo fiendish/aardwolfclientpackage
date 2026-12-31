@@ -1247,7 +1247,7 @@ function OnPluginInstall()
    Note("Loaded Aardwolf Screenreader Review Buffers plugin, type \"buffer help\" for shortcuts and commands")
    print("")
    if GetVariable("tts_interrupt") == nil then
-      SetVariable("tts_interupt", "1")
+      SetVariable("tts_interrupt", "1")
    end
 end
 

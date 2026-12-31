@@ -360,6 +360,19 @@
   <trigger
    enabled="n"
    group="Alert"
+   match="^## Your Totem energy is renewed\.$"
+   regexp="y"
+   send_to="12"
+   sequence="100"
+  >
+  <send>
+   TriggerEvent("totem_ready")
+  </send>
+  </trigger>
+
+  <trigger
+   enabled="n"
+   group="Alert"
    match="^Remort Auction: .+$"
    regexp="y"
    send_to="12"
@@ -944,6 +957,12 @@ local soundEvents = {
       volume = "100",
       panning = "0",
       description = "Restore messages"
+   },
+   ["totem_ready"] = {
+      defaultwav = "totem_ready.wav",
+      volume = "100",
+      panning = "0",
+      description = "Gaia's Totem is ready"
    },
    ["gquest_start"] = {
       defaultwav = "global_quest.wav",
